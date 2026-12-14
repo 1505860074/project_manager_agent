@@ -1,11 +1,11 @@
 {
   "schema": 1,
   "_generated": true,
-  "phase": "",
+  "phase": "v0.1 开发中",
   "progress": {
-    "milestones_done": 0,
-    "milestones_total": 0,
-    "percent": 0
+    "milestones_done": 2,
+    "milestones_total": 5,
+    "percent": 40
   },
   "current": null,
   "next": [],
@@ -20,5 +20,5 @@
     "last_sync_commit": "81513da",
     "last_sync_at": "2026-12-14T12:06:03+08:00"
   },
-  "updated_at": "2026-12-14T12:06:03+08:00"
+  "updated_at": "2026-12-14T12:06:07+08:00"
 }

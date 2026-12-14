@@ -6,3 +6,12 @@
 {"kind": "update", "commit": "5b2620a", "since": "main", "summary": "Added milestone add/list/done/start commands, touched-file recording in pm update, a doctor check for .gitattributes log union merge, and init --phase support, with tests.", "data": {"applied": ["task T-002", "feature +Milestone commands", "feature +Task touched-file tracking", "feature +Project phase update", "feature +gitattributes log-merge check"], "files": ["pm/features.json", ".pm/project.json", ".pm/structure.json", "README.md", "bin/pm", "tests/run.sh", ".pm/tasks/T-002.json"], "changed_dirs": []}, "at": "2026-12-14T12:05:01+08:00", "id": "1797221101839"}
 {"kind": "task-open", "task": "T-003", "summary": "fix sync lag and task file recording", "at": "2026-12-14T12:05:17+08:00", "id": "1797221117747"}
 {"kind": "update", "commit": "81513da", "since": "main", "summary": "Reworked sync lag to derive from the last .pm-touching commit and record touched files before model updates so task metadata survives closure.", "data": {"applied": ["task T-003", "feature +Sync lag reporting"], "files": ["pm/features.json", ".pm/log/2026-12.jsonl", ".pm/project.json", ".pm/state.json", ".pm/structure.json", "bin/pm", "tests/run.sh", ".pm/tasks/T-003.json"], "changed_dirs": []}, "at": "2026-12-14T12:06:03+08:00", "id": "1797221163209"}
+{"kind": "init", "summary": "rule-level baseline", "at": "2026-12-14T12:06:07+08:00", "id": "1797221167055"}
+{"kind": "milestone-add", "milestone": "M-001", "summary": "骨架、安装与自举基线", "at": "2026-12-14T12:06:07+08:00", "id": "1797221167144"}
+{"kind": "milestone-done", "milestone": "M-001", "summary": "骨架、安装与自举基线", "at": "2026-12-14T12:06:07+08:00", "id": "1797221167237"}
+{"kind": "milestone-add", "milestone": "M-002", "summary": "git-begin / git-finish 接入", "at": "2026-12-14T12:06:07+08:00", "id": "1797221167329"}
+{"kind": "milestone-done", "milestone": "M-002", "summary": "git-begin / git-finish 接入", "at": "2026-12-14T12:06:07+08:00", "id": "1797221167412"}
+{"kind": "milestone-add", "milestone": "M-003", "summary": "GitHub 远端、README 与 demo", "at": "2026-12-14T12:06:07+08:00", "id": "1797221167500"}
+{"kind": "milestone-doing", "milestone": "M-003", "summary": "GitHub 远端、README 与 demo", "at": "2026-12-14T12:06:07+08:00", "id": "1797221167584"}
+{"kind": "milestone-add", "milestone": "M-004", "summary": "真实项目试点", "at": "2026-12-14T12:06:07+08:00", "id": "1797221167670"}
+{"kind": "milestone-add", "milestone": "M-005", "summary": "v0.1.0 发布", "at": "2026-12-14T12:06:07+08:00", "id": "1797221167763"}

@@ -1,4 +1,45 @@
 {
   "schema": 1,
-  "items": []
+  "items": [
+    {
+      "id": "M-001",
+      "title": "骨架、安装与自举基线",
+      "status": "done",
+      "target": "",
+      "opened": "2026-12-14T12:06:07+08:00",
+      "closed": "2026-12-14T12:06:07+08:00"
+    },
+    {
+      "id": "M-002",
+      "title": "git-begin / git-finish 接入",
+      "status": "done",
+      "target": "",
+      "opened": "2026-12-14T12:06:07+08:00",
+      "closed": "2026-12-14T12:06:07+08:00"
+    },
+    {
+      "id": "M-003",
+      "title": "GitHub 远端、README 与 demo",
+      "status": "doing",
+      "target": "2026-12-20",
+      "opened": "2026-12-14T12:06:07+08:00",
+      "closed": ""
+    },
+    {
+      "id": "M-004",
+      "title": "真实项目试点",
+      "status": "todo",
+      "target": "",
+      "opened": "2026-12-14T12:06:07+08:00",
+      "closed": ""
+    },
+    {
+      "id": "M-005",
+      "title": "v0.1.0 发布",
+      "status": "todo",
+      "target": "",
+      "opened": "2026-12-14T12:06:07+08:00",
+      "closed": ""
+    }
+  ]
 }
