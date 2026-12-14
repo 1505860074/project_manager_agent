@@ -1,0 +1,41 @@
+{
+  "title": "remove task/milestone/feature numbering; key tasks by branch name",
+  "status": "done",
+  "priority": "P1",
+  "branch": "refactor/no-numbering",
+  "base": "main",
+  "opened": "2026-12-14T16:56:16+08:00",
+  "updated": "2026-12-14T16:56:34+08:00",
+  "desc": "remove task/milestone/feature numbering; key tasks by branch name",
+  "desc_chars": 65,
+  "summary": "",
+  "subtasks": [
+    {
+      "text": "Remove task numbering and key tasks by branch slug",
+      "done": true
+    },
+    {
+      "text": "Remove milestone and feature numbering",
+      "done": true
+    },
+    {
+      "text": "Update CLI, README, prompt, and tests for branch/title/name keys",
+      "done": true
+    },
+    {
+      "text": "Clear existing numbered .pm task/feature/milestone data",
+      "done": true
+    }
+  ],
+  "files": [
+    "README.md",
+    "bin/pm",
+    "prompts/update.md",
+    "tests/run.sh"
+  ],
+  "commits": [],
+  "blockers": [],
+  "notes": [
+    "Removed T-/M-/F- numbered IDs; task files are now keyed by branch slug and milestones/features are matched by title/name."
+  ]
+}

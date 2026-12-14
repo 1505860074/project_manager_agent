@@ -65,7 +65,7 @@ Everything lives under `.pm/`, all plain JSON:
 | `roles.json` | description cache keyed by path, so only changed folders are re-described |
 | `milestones.json` | milestones — the only source of the progress percentage |
 | `features.json` | feature ledger, promoted from finished tasks |
-| `tasks/T-001.json` | one file per task: the smallest possible merge surface |
+| `tasks/feat-push.json` | one file per task, named after its branch: the smallest possible merge surface |
 | `log/2026-12.jsonl` | append-only journal; compressed text is archived here, never lost |
 
 `project.json`:
@@ -140,7 +140,7 @@ pm tree                 # where everything lives
 
 ```bash
 git-begin "add retry metrics" --branch feat/metrics
-#   → worktree created, task T-001 opened, project_state printed
+#   → worktree created, task opened for feat/metrics, project_state printed
 
 # …work…
 
@@ -166,8 +166,8 @@ git-finish --prune-remote             # delete merged remote branches, keep the 
 <project_state source=".pm" phase="v0.3" progress="67%" updated="…">
 Job Runner · milestones 12/18
 about: A small job runner exposing an HTTP health endpoint…
-current: T-013 Feishu push [doing]; blocked: tenant id
-next: T-014 Memory leak · T-015 Packaging
+current: Feishu push [doing] (branch feat/feishu); blocked: tenant id
+next: Memory leak · Packaging
 features 9 live / 2 wip · tasks 3 open / 24 done
 layout: scripts/ · src/ · tests/
 ⚠ 3 commits since last sync; git-finish will fold them in
@@ -182,12 +182,12 @@ layout: scripts/ · src/ · tests/
 | `pm show [--brief] [--full] [--json]` | current state, for a person or an agent |
 | `pm tree [--depth N] [--path P]` | layered directory map |
 | `pm task open --title … --branch …` | open a task (called by `git-begin`) |
-| `pm task close [--id …] [--branch …]` | close a task (called by `git-finish`) |
-| `pm task list` | open tasks, priority order |
+| `pm task close [--branch …]` | close a task (called by `git-finish`) |
+| `pm task list` | tasks, priority order (the branch is the task key) |
 | `pm update [--since REF] [--note …]` | refresh structure + semantic state |
 | `pm compress [--threshold N]` | compress over-long task descriptions |
 | `pm repair` | rebuild `state.json` / `structure.json` after a merge conflict |
-| `pm milestone list / add / done` | milestones — the only source of the progress percentage |
+| `pm milestone list / add / done <title>` | milestones — the only source of the progress percentage |
 | `pm rollback` | restore `.pm/` to the version in HEAD |
 | `pm doctor` | self-check: key, gitignore, sync lag, README block, remote |
 
@@ -228,8 +228,11 @@ entirely. `PM_UPDATE=off` disables the model layer for a repo.
 
 - **JSON only.** No generated Markdown to drift from the source of truth. `pm tree` and
   `pm show` render on demand; the JSON *is* the document.
-- **One task per file.** Branches are worktrees; a single `tasks.json` would conflict on every
-  merge. `state.json` is generated for the same reason.
+- **One task per file, keyed by branch.** Branches are worktrees; a single `tasks.json` would
+  conflict on every merge. `state.json` is generated for the same reason. There are no task
+  numbers: a task file is named after its branch (`feat/push` → `feat-push.json`), so parallel
+  worktrees can never hand out the same identifier. Milestones are keyed by title and features
+  by name.
 - **Commit-time, not session-time.** Sessions end without a reliable final hook. Commits do not.
 - **Compression is a separate commit.** `chore(pm): compress …` can be reverted without
   touching the feature.

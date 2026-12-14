@@ -125,12 +125,14 @@ out=$(git-begin "add push feature" --branch feat/push 2>&1)
 WT=$(printf '%s\n' "$out" | sed -n 's/^工作目录: //p')
 if [ -n "$WT" ] && [ -d "$WT" ]; then ok "worktree created"; else bad "worktree created"; fi
 has "begin prints project_state" "$out" "<project_state"
-has "begin registers a task" "$out" "T-001"
+has "begin registers a task" "$out" "add push feature"
+has "begin shows the task branch" "$out" "feat/push"
 if [ -f "$WT/.env" ]; then bad "worktree has no own .env"; else ok "worktree has no own .env"; fi
 has "worktree .env falls back to primary" "$(cd "$WT" && pm show --brief)" "milestones"
-if ls "$WT"/.pm/tasks/T-001.json >/dev/null 2>&1; then ok "task file in worktree"; else bad "task file in worktree"; fi
+if ls "$WT"/.pm/tasks/feat-push.json >/dev/null 2>&1; then ok "task file in worktree"; else bad "task file in worktree"; fi
+hasnt "task file carries no task number" "$(cat "$WT/.pm/tasks/feat-push.json")" '"id"'
 eq "task status is doing" \
-   "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["status"])' "$WT/.pm/tasks/T-001.json")" \
+   "$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["status"])' "$WT/.pm/tasks/feat-push.json")" \
    "doing"
 
 # --------------------------------------------------------------------------
@@ -152,16 +154,16 @@ eq "base has two commits" "$(git rev-list --count HEAD)" "2"
 eq "base worktree clean" "$(git status --porcelain | wc -l | tr -d ' ')" "0"
 if [ -f src/utils/new.py ]; then ok "new file merged"; else bad "new file merged"; fi
 eq "task is done" \
-   "$(python3 -c 'import json;print(json.load(open(".pm/tasks/T-001.json"))["status"])')" "done"
+   "$(python3 -c 'import json;print(json.load(open(".pm/tasks/feat-push.json"))["status"])')" "done"
 eq "no current task" \
    "$(python3 -c 'import json;print(json.load(open(".pm/state.json"))["current"])')" "None"
 if ls .pm/log/*.jsonl >/dev/null 2>&1; then ok "journal written"; else bad "journal written"; fi
 has "journal records update" "$(cat .pm/log/*.jsonl)" '"kind": "update"'
 eq "task records touched files" \
-   "$(python3 -c 'import json;d=json.load(open(".pm/tasks/T-001.json"));print("src/core/scheduler.py" in d["files"])')" \
+   "$(python3 -c 'import json;d=json.load(open(".pm/tasks/feat-push.json"));print("src/core/scheduler.py" in d["files"])')" \
    "True"
 eq "no state paths leak into task files" \
-   "$(python3 -c 'import json;d=json.load(open(".pm/tasks/T-001.json"));print([f for f in d["files"] if f.startswith(("pm/", ".pm/"))])')" \
+   "$(python3 -c 'import json;d=json.load(open(".pm/tasks/feat-push.json"));print([f for f in d["files"] if f.startswith(("pm/", ".pm/"))])')" \
    "[]"
 hasnt "no false sync warning right after finish" "$(pm show --brief)" "since last sync"
 printf 'scratch\n' > scratch.txt && git add -A && git commit -qm "chore: manual commit"
@@ -224,19 +226,30 @@ pm task open --title "long task" --desc "$long" --branch feat/long >/dev/null 2>
 out=$(pm compress 2>&1)
 has "compress reports skip" "$out" "压缩跳过"
 eq "long description untouched" \
-   "$(python3 -c 'import json,glob;print(len(json.load(open(glob.glob(".pm/tasks/T-002.json")[0]))["desc"]))')" \
+   "$(python3 -c 'import json,glob;print(len(json.load(open(glob.glob(".pm/tasks/feat-long.json")[0]))["desc"]))')" \
    "2500"
 pm task close --branch feat/long >/dev/null 2>&1
+
+section "tasks are keyed by branch (no numbering)"
+pm task open --title "parallel branch" --branch feat/other >/dev/null 2>&1
+if [ -f .pm/tasks/feat-other.json ]; then ok "task file named after branch"; else bad "task file named after branch"; fi
+out=$(pm task open --title "duplicate" --branch feat/other 2>&1)
+has "same branch reuses the open task" "$out" "已是进行中任务"
+has "task list shows branches" "$(pm task list)" "feat/other"
+hasnt "show --full has no task numbers" "$(pm show --full)" "T-0"
+pm task close --branch feat/other >/dev/null 2>&1
 
 # --------------------------------------------------------------------------
 section "milestones drive progress"
 pm milestone add "ship v0.1" --target 2026-12-31 >/dev/null
 eq "progress is 0 with one open milestone" \
    "$(python3 -c 'import json;print(json.load(open(".pm/state.json"))["progress"]["percent"])')" "0"
-pm milestone done --id M-001 >/dev/null
+hasnt "milestone carries no milestone number" "$(cat .pm/milestones.json)" 'M-0'
+pm milestone done "ship v0.1" >/dev/null
 eq "progress reaches 100" \
    "$(python3 -c 'import json;print(json.load(open(".pm/state.json"))["progress"]["percent"])')" "100"
 has "milestone listed" "$(pm milestone list)" "ship v0.1"
+hasnt "milestone list has no milestone numbers" "$(pm milestone list)" "M-0"
 
 section "secrets never leave the machine"
 cat > config_secret.py <<'PY'

@@ -9,7 +9,7 @@ Artifacts live in <repo>/.pm as plain JSON:
   roles.json        directory description cache, keyed by path
   milestones.json   milestones — the only source of progress percentage
   features.json     feature ledger, promoted from finished tasks
-  tasks/T-NNN.json  one file per task (small merge surface in worktrees)
+  tasks/<branch>.json  one file per task, named by branch (small merge surface)
   log/YYYY-MM.jsonl append-only journal, also keeps compressed text
 
 Exit codes: 0 ok, 1 environment error, 2 usage error.
@@ -571,6 +571,20 @@ def render_tree(structure, depth=3, only=None, lang="zh"):
 # state
 # --------------------------------------------------------------------------
 
+def task_slug(branch):
+    """Filename stem for a branch: feat/push -> feat-push.
+
+    A branch maps to exactly one task, so two worktrees can never hand out
+    the same task: their branches differ.
+    """
+    s = re.sub(r"[^A-Za-z0-9._-]+", "-", (branch or "").strip()).strip("-")
+    return s or "task"
+
+
+def task_path(p, branch):
+    return os.path.join(p.tasks, task_slug(branch) + ".json")
+
+
 def load_tasks(p):
     if not os.path.isdir(p.tasks):
         return []
@@ -578,7 +592,7 @@ def load_tasks(p):
     for name in sorted(os.listdir(p.tasks)):
         if name.endswith(".json"):
             t = read_json(os.path.join(p.tasks, name))
-            if isinstance(t, dict) and t.get("id"):
+            if isinstance(t, dict) and t.get("branch"):
                 out.append(t)
     return out
 
@@ -586,16 +600,12 @@ def load_tasks(p):
 def save_task(p, task):
     task["updated"] = now_iso()
     task["desc_chars"] = len(task.get("desc") or "")
-    write_json(os.path.join(p.tasks, task["id"] + ".json"), task)
+    write_json(task_path(p, task["branch"]), task)
 
 
-def next_task_id(tasks):
-    mx = 0
-    for t in tasks:
-        m = re.match(r"T-(\d+)$", t.get("id", ""))
-        if m:
-            mx = max(mx, int(m.group(1)))
-    return "T-%03d" % (mx + 1)
+def open_task_on_branch(p, branch, tasks):
+    return next((t for t in tasks if t.get("branch") == branch
+                 and t.get("status") not in ("done", "cancelled")), None)
 
 
 def priority_key(t):
@@ -633,9 +643,9 @@ def build_state(p):
     open_tasks.sort(key=priority_key)
     current = next((t for t in open_tasks if t.get("status") in ("doing", "blocked")), None)
     current = current or (open_tasks[0] if open_tasks else None)
-    nxt = [{"id": t["id"], "title": t.get("title", ""),
+    nxt = [{"branch": t.get("branch", ""), "title": t.get("title", ""),
             "status": t.get("status", ""), "priority": t.get("priority", "")}
-           for t in open_tasks if not current or t["id"] != current["id"]][:3]
+           for t in open_tasks if not current or t.get("branch") != current.get("branch")][:3]
     return {
         "schema": SCHEMA,
         "_generated": True,
@@ -646,7 +656,7 @@ def build_state(p):
             "percent": round(100 * len(done) / total) if total else 0,
         },
         "current": None if not current else {
-            "id": current["id"],
+            "branch": current.get("branch", ""),
             "title": current.get("title", ""),
             "status": current.get("status", ""),
             "blockers": current.get("blockers") or [],
@@ -807,7 +817,7 @@ def tasks_brief(tasks):
         if t.get("status") in ("done", "cancelled"):
             continue
         rows.append(json.dumps({k: t.get(k) for k in
-                                ("id", "title", "status", "priority", "branch", "blockers")},
+                                ("title", "status", "priority", "branch", "blockers")},
                                ensure_ascii=False))
     return "\n".join(rows) or "(no open task)"
 
@@ -1144,16 +1154,13 @@ def apply_baseline(p, cfg, structure, data, lang):
 
     feats = read_json(p.features, {}) or {"schema": SCHEMA, "items": []}
     existing = {f.get("name", "").lower() for f in feats["items"]}
-    n = max([int(re.match(r"F-(\d+)", f.get("id", "F-0")).group(1))
-             for f in feats["items"] if re.match(r"F-(\d+)", f.get("id", "F-0"))] or [0])
     for f in data.get("features") or []:
         if not isinstance(f, dict):
             continue
         name = (f.get("name") or "").strip()[:120]
         if not name or name.lower() in existing:
             continue
-        n += 1
-        feats["items"].append({"id": "F-%03d" % n, "name": name, "status": "planned",
+        feats["items"].append({"name": name, "status": "planned",
                                "result": "", "entry": str(f.get("entry") or ""),
                                "since": "", "source_task": "", "confidence": "low"})
         existing.add(name.lower())
@@ -1315,14 +1322,15 @@ def state_block(p, cfg):
     if cur:
         b = (T(lang, "；阻塞: ", "; blocked: ") + "、".join(cur.get("blockers") or [])) \
             if cur.get("blockers") else ""
-        lines.append(T(lang, "当前: %s %s [%s]%s", "current: %s %s [%s]%s") % (
-            cur.get("id"), cur.get("title"), cur.get("status"), b))
+        lines.append(T(lang, "当前: %s [%s]（分支 %s）%s",
+                       "current: %s [%s] (branch %s)%s") % (
+            cur.get("title"), cur.get("status"), cur.get("branch") or "-", b))
     else:
         lines.append(T(lang, "当前: 无进行中任务", "current: none"))
     nxt = st.get("next") or []
     if nxt:
         lines.append(T(lang, "待办: ", "next: ") +
-                     " · ".join("%s %s" % (t["id"], t["title"]) for t in nxt))
+                     " · ".join(t["title"] for t in nxt))
     c = st.get("counts") or {}
     if c:
         lines.append(T(lang, "功能 %d 已上线 / %d 开发中 · 任务 %d 未完成 / %d 已完成",
@@ -1388,14 +1396,14 @@ def cmd_show(args):
         if feats:
             print("\n" + T(cfg.lang, "功能台账:", "features:"))
             for f in feats:
-                print("  %s %-8s %s%s" % (f.get("id"), f.get("status"), f.get("name"),
-                                          "  (" + f["entry"] + ")" if f.get("entry") else ""))
+                print("  %-8s %s%s" % (f.get("status"), f.get("name"),
+                                       "  (" + f["entry"] + ")" if f.get("entry") else ""))
         tasks = load_tasks(p)
         if tasks:
             print("\n" + T(cfg.lang, "任务:", "tasks:"))
             for t in sorted(tasks, key=priority_key):
-                print("  %s %-9s %-3s %s" % (t.get("id"), t.get("status"),
-                                             t.get("priority", ""), t.get("title", "")))
+                print("  %-9s %-3s %-24s %s" % (t.get("status"), t.get("priority", ""),
+                                                t.get("branch", ""), t.get("title", "")))
     return 0
 
 
@@ -1415,6 +1423,14 @@ def cmd_tree(args):
     return 0
 
 
+def current_branch(root):
+    b = git_out(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root)
+    if b == "HEAD":
+        sha = git_out(["rev-parse", "--short", "HEAD"], cwd=root)
+        return "detached-" + sha if sha else "HEAD"
+    return b
+
+
 def cmd_task(args):
     root, p, cfg = context(args.dir)
     if not p.exists:
@@ -1426,13 +1442,18 @@ def cmd_task(args):
         if not title:
             print("错误: pm task open --title 必填", file=sys.stderr)
             return 2
-        branch = args.branch or git_out(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root)
-        for t in tasks:
-            if t.get("branch") == branch and t.get("status") not in ("done", "cancelled"):
-                print("%s 已是 %s 的进行中任务: %s" % (t["id"], branch, t.get("title")))
-                return 0
+        branch = args.branch or current_branch(root)
+        existing = open_task_on_branch(p, branch, tasks)
+        if existing:
+            print("%s 已是进行中任务: %s" % (branch, existing.get("title")))
+            return 0
+        path = task_path(p, branch)
+        if os.path.exists(path):
+            old = read_json(path) or {}
+            if old.get("branch") != branch:
+                raise PmError("任务文件名冲突: %s 已被分支 %s 占用（%s 与 %s 映射到同一文件名）" % (
+                    os.path.basename(path), old.get("branch"), old.get("branch"), branch))
         task = {
-            "id": next_task_id(tasks),
             "title": title,
             "status": "doing",
             "priority": args.priority or "P1",
@@ -1450,17 +1471,13 @@ def cmd_task(args):
             "notes": [],
         }
         save_task(p, task)
-        append_log(p, {"kind": "task-open", "task": task["id"], "summary": title})
+        append_log(p, {"kind": "task-open", "branch": branch, "summary": title})
         write_state(p)
-        print("%s %s（分支 %s）" % (task["id"], title, branch))
+        print("%s（分支 %s）" % (title, branch))
         return 0
     if args.action == "close":
-        branch = args.branch or git_out(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root)
-        if args.id:
-            target = next((t for t in tasks if t["id"] == args.id), None)
-        else:
-            target = next((t for t in tasks if t.get("branch") == branch
-                           and t.get("status") not in ("done", "cancelled")), None)
+        branch = args.branch or current_branch(root)
+        target = open_task_on_branch(p, branch, tasks)
         if not target:
             print("提示: 没找到对应任务（分支 %s），跳过" % branch)
             return 0
@@ -1477,26 +1494,34 @@ def cmd_task(args):
             target["commits"] = (target.get("commits") or []) + commits
             target["commits"] = target["commits"][-50:]
         save_task(p, target)
-        append_log(p, {"kind": "task-close", "task": target["id"],
+        append_log(p, {"kind": "task-close", "branch": target.get("branch", ""),
                        "summary": "%s -> %s" % (target.get("title", ""), status)})
         write_state(p)
-        print("%s → %s" % (target["id"], status))
+        print("%s → %s" % (target.get("title", target.get("branch", "")), status))
         return 0
     if not tasks:
         print("(无任务)")
         return 0
     for t in sorted(tasks, key=priority_key):
-        print("%s %-9s %-3s %s" % (t["id"], t.get("status"), t.get("priority", ""),
-                                   t.get("title", "")))
+        print("%-9s %-3s %-24s %s" % (t.get("status"), t.get("priority", ""),
+                                      t.get("branch", ""), t.get("title", "")))
     return 0
 
 
 def apply_update_patch(p, cfg, patch, structure):
     applied = []
-    tasks = {t["id"]: t for t in load_tasks(p)}
+    tasks = load_tasks(p)
+    cur_branch = current_branch(p.root)
+    open_tasks = [t for t in tasks if t.get("status") not in ("done", "cancelled")]
     tpatch = patch.get("task")
-    if isinstance(tpatch, dict) and tpatch.get("id") in tasks:
-        t = tasks[tpatch["id"]]
+    target = None
+    if isinstance(tpatch, dict):
+        want = tpatch.get("branch") or cur_branch
+        target = next((t for t in open_tasks if t.get("branch") == want), None)
+        if target is None and len(open_tasks) == 1:
+            target = open_tasks[0]
+    if target is not None:
+        t = target
         if tpatch.get("status") in TASK_STATUS:
             t["status"] = tpatch["status"]
         if isinstance(tpatch.get("progress"), str) and tpatch["progress"].strip():
@@ -1515,11 +1540,9 @@ def apply_update_patch(p, cfg, patch, structure):
         if isinstance(tpatch.get("blockers"), list):
             t["blockers"] = [str(b)[:200] for b in tpatch["blockers"]][:10]
         save_task(p, t)
-        applied.append("task " + t["id"])
+        applied.append("task " + t.get("branch", ""))
 
     feats = read_json(p.features, {}) or {"schema": SCHEMA, "items": []}
-    n = max([int(re.match(r"F-(\d+)", f.get("id", "F-0")).group(1))
-             for f in feats["items"] if re.match(r"F-(\d+)", f.get("id", "F-0"))] or [0])
     by_name = {f.get("name", "").lower(): f for f in feats["items"]}
     for f in patch.get("features") or []:
         if not isinstance(f, dict):
@@ -1538,11 +1561,11 @@ def apply_update_patch(p, cfg, patch, structure):
             hit["confidence"] = "high"
             applied.append("feature ~" + name)
         else:
-            n += 1
-            item = {"id": "F-%03d" % n, "name": name, "status": status,
+            source = target.get("branch", "") if target is not None else cur_branch
+            item = {"name": name, "status": status,
                     "result": (f.get("result") or "")[:400],
                     "entry": (f.get("entry") or "")[:200], "since": "",
-                    "source_task": (patch.get("task") or {}).get("id", "") or "",
+                    "source_task": source,
                     "confidence": "high"}
             feats["items"].append(item)
             by_name[name.lower()] = item
@@ -1698,10 +1721,10 @@ def cmd_compress(args):
             if not summary:
                 raise ModelError("摘要为空")
         except ModelError as e:
-            print("提示: %s 压缩失败（%s），保留原文" % (t["id"], e), file=sys.stderr)
+            print("提示: %s 压缩失败（%s），保留原文" % (t.get("branch", ""), e), file=sys.stderr)
             continue
         original = t.get("desc") or ""
-        ref = append_log(p, {"kind": "archive", "task": t["id"],
+        ref = append_log(p, {"kind": "archive", "branch": t.get("branch", ""),
                              "chars": len(original), "text": original,
                              "summary": "compressed original"})
         t["desc"] = summary
@@ -1710,7 +1733,7 @@ def cmd_compress(args):
         t["desc_archive"] = ref
         t["desc_original_chars"] = len(original)
         save_task(p, t)
-        done.append("%s %d→%d 字" % (t["id"], len(original), len(summary)))
+        done.append("%s %d→%d 字" % (t.get("branch", ""), len(original), len(summary)))
     if done:
         write_state(p)
         print("已压缩: " + "；".join(done))
@@ -1732,41 +1755,53 @@ def cmd_milestone(args):
             print("错误: pm milestone add 需要标题，例如 pm milestone add \"发布 v0.1\"",
                   file=sys.stderr)
             return 2
-        n = max([int(re.match(r"M-(\d+)", m.get("id", "M-0")).group(1))
-                 for m in items if re.match(r"M-(\d+)", m.get("id", "M-0"))] or [0])
-        item = {"id": "M-%03d" % (n + 1), "title": title, "status": "todo",
+        if any(m.get("title") == title for m in items):
+            print("错误: 已有同名里程碑: %s" % title, file=sys.stderr)
+            return 2
+        item = {"title": title, "status": "todo",
                 "target": args.target or "", "opened": now_iso(), "closed": ""}
         items.append(item)
         write_json(p.milestones, data)
         write_state(p)
-        append_log(p, {"kind": "milestone-add", "milestone": item["id"], "summary": title})
-        print("%s %s" % (item["id"], title))
+        append_log(p, {"kind": "milestone-add", "milestone": title, "summary": title})
+        print(title)
         return 0
     if args.action == "list":
         if not items:
             print("(无里程碑)")
             return 0
         for m in items:
-            print("%s %-6s %s%s" % (m.get("id"), m.get("status"), m.get("title", ""),
-                                    "  (" + m["target"] + ")" if m.get("target") else ""))
+            print("%-6s %s%s" % (m.get("status"), m.get("title", ""),
+                                 "  (" + m["target"] + ")" if m.get("target") else ""))
         return 0
-    # done / start
-    mid = args.id
-    if not mid:
-        print("错误: pm milestone %s 需要 --id" % args.action, file=sys.stderr)
+    # done / start: match by exact title, then by a unique substring
+    key = (args.title or getattr(args, "title_pos", None) or "").strip()
+    if not key:
+        print("错误: pm milestone %s 需要里程碑标题，例如 pm milestone %s \"发布 v0.1\"" %
+              (args.action, args.action), file=sys.stderr)
         return 2
-    target = next((m for m in items if m.get("id") == mid), None)
+    target = next((m for m in items if m.get("title") == key), None)
     if not target:
-        print("错误: 没有里程碑 %s" % mid, file=sys.stderr)
+        hits = [m for m in items if key.lower() in (m.get("title") or "").lower()]
+        if len(hits) == 1:
+            target = hits[0]
+        elif hits:
+            print("错误: 多个里程碑匹配 %s: %s" %
+                  (key, "、".join(m.get("title", "") for m in hits)), file=sys.stderr)
+            return 1
+    if not target:
+        print("错误: 没有里程碑 %s" % key, file=sys.stderr)
         return 1
     target["status"] = "done" if args.action == "done" else "doing"
     if target["status"] == "done":
         target["closed"] = now_iso()
     write_json(p.milestones, data)
     st = write_state(p)
-    append_log(p, {"kind": "milestone-" + target["status"], "milestone": mid,
+    append_log(p, {"kind": "milestone-" + target["status"],
+                   "milestone": target.get("title", ""),
                    "summary": target.get("title", "")})
-    print("%s → %s（进度 %d%%）" % (mid, target["status"], st["progress"]["percent"]))
+    print("%s → %s（进度 %d%%）" % (target.get("title", ""), target["status"],
+                                   st["progress"]["percent"]))
     return 0
 
 
@@ -1878,7 +1913,8 @@ def cmd_doctor(args):
         ok(".gitattributes 让日志 union 合并")
     else:
         warn(".gitattributes 未配置日志 union 合并", "pm init 会补上")
-    bad_tasks = [t["id"] for t in load_tasks(p) if t.get("status") not in TASK_STATUS]
+    bad_tasks = [t.get("branch") or t.get("title", "?")
+                 for t in load_tasks(p) if t.get("status") not in TASK_STATUS]
     if bad_tasks:
         bad("任务状态非法", ", ".join(bad_tasks[:5]))
     cg = codegraph_status(root)
@@ -1940,14 +1976,13 @@ def build_parser():
     p.add_argument("--dir")
     p.set_defaults(func=cmd_tree)
 
-    p = sub.add_parser("task", help="任务操作")
+    p = sub.add_parser("task", help="任务操作（分支名为键，一个分支一个任务）")
     p.add_argument("action", choices=["open", "close", "list"])
     p.add_argument("--title")
     p.add_argument("--desc")
     p.add_argument("--branch")
     p.add_argument("--base")
     p.add_argument("--priority")
-    p.add_argument("--id")
     p.add_argument("--status")
     p.add_argument("--dir")
     p.set_defaults(func=cmd_task)
@@ -1973,10 +2008,9 @@ def build_parser():
 
     p = sub.add_parser("milestone", help="里程碑（进度百分比的唯一来源）")
     p.add_argument("action", choices=["add", "list", "done", "start"])
-    p.add_argument("title_pos", nargs="?", help="add 时的标题（也可用 --title）")
+    p.add_argument("title_pos", nargs="?", help="里程碑标题")
     p.add_argument("--title")
     p.add_argument("--target", help="目标日期，纯文本，例如 2026-12-31")
-    p.add_argument("--id")
     p.add_argument("--dir")
     p.set_defaults(func=cmd_milestone)
 
