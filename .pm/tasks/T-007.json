@@ -1,0 +1,36 @@
+{
+  "id": "T-007",
+  "title": "store language in project.json so clones render the same",
+  "status": "done",
+  "priority": "P1",
+  "branch": "feat/lang",
+  "base": "main",
+  "opened": "2026-12-14T12:38:21+08:00",
+  "updated": "2026-12-14T12:38:39+08:00",
+  "desc": "store language in project.json so clones render the same",
+  "desc_chars": 56,
+  "summary": "",
+  "subtasks": [
+    {
+      "text": "Read lang from .pm/project.json when PM_LANG is unset",
+      "done": true
+    },
+    {
+      "text": "Persist the resolved language into .pm/project.json during init",
+      "done": true
+    },
+    {
+      "text": "Assert project.json records lang in tests/run.sh",
+      "done": true
+    }
+  ],
+  "files": [
+    "bin/pm",
+    "tests/run.sh"
+  ],
+  "commits": [],
+  "blockers": [],
+  "notes": [
+    "Added a project.json lang fallback in Cfg and made cmd_init persist the resolved language."
+  ]
+}

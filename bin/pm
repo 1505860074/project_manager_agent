@@ -276,7 +276,12 @@ class Cfg:
         if not self.key and src:
             self.key = os.environ.get(src, "")
             self.key_source = "env:%s" % src
-        self.lang = pick("PM_LANG", "zh") or "zh"
+        self.lang = pick("PM_LANG", "") or ""
+        if not self.lang:
+            # .env is gitignored, so a fresh clone has no PM_LANG. The project
+            # declares its own language in project.json instead.
+            proj = read_json(os.path.join(root, ".pm", "project.json"), {}) or {}
+            self.lang = proj.get("lang") or "zh"
         try:
             self.threshold = int(pick("PM_DESC_THRESHOLD", "2000"))
         except (TypeError, ValueError):
@@ -1146,6 +1151,10 @@ def cmd_init(args):
         print("已写入 .gitattributes: .pm/log/*.jsonl merge=union")
 
     cfg = Cfg(root)
+    project = read_json(p.project, {}) or default_project(root)
+    if project.get("lang") != cfg.lang:
+        project["lang"] = cfg.lang
+        write_json(p.project, project)
     roles = read_json(p.roles, {}) or {"schema": SCHEMA, "dirs": {}}
     res = scan(root, roles, cfg.lang)
 

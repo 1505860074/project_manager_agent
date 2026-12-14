@@ -53,6 +53,7 @@ for f in project.json state.json structure.json roles.json features.json milesto
 done
 has ".env template created" "$(cat .env)" "PM_MODEL="
 has ".gitignore ignores .env" "$(cat .gitignore)" ".env"
+has "project records its language" "$(cat .pm/project.json)" '"lang": "zh"'
 has "README points at .pm" "$(cat README.md)" "pm:begin"
 has "init mentions missing key" "$out" "PM_API_KEY"
 

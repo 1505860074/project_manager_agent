@@ -220,6 +220,16 @@
       "since": "",
       "source_task": "T-006",
       "confidence": "high"
+    },
+    {
+      "id": "F-023",
+      "name": "Project language persistence",
+      "status": "live",
+      "result": "Fresh clones without .env use the language stored in .pm/project.json; PM_LANG still overrides it.",
+      "entry": "bin/pm",
+      "since": "",
+      "source_task": "T-007",
+      "confidence": "high"
     }
   ]
 }
