@@ -7,7 +7,7 @@
       "core_files": [
         "Makefile"
       ],
-      "hash": "01bcd84d03a0"
+      "hash": "b7e7ddb7cd4d"
     },
     "bin": {
       "role": "command-line entrypoints",

@@ -4,9 +4,9 @@
     "path": ".",
     "role": "",
     "lang": {
-      "other": 0.55,
-      "docs": 0.36,
-      "shell": 0.09
+      "other": 0.58,
+      "docs": 0.33,
+      "shell": 0.08
     },
     "summary": "",
     "children": [
@@ -15,15 +15,21 @@
       "tests"
     ],
     "children_hash": "52292b22b136",
-    "file_count": 11
+    "file_count": 12
   },
   "dirs": [
     {
       "path": ".",
       "role": "repository root and project documentation/build orchestration",
-      "file_count": 11,
+      "file_count": 12,
       "summary": "Top-level repository files including README, license, Makefile, and the bin, prompts, and tests directories.",
       "files": [
+        {
+          "path": ".gitattributes",
+          "role": "",
+          "core": false,
+          "lines": 1
+        },
         {
           "path": ".gitignore",
           "role": "",
