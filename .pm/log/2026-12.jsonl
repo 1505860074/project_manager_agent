@@ -37,3 +37,5 @@
 {"kind": "task-open", "task": "T-012", "summary": "document codegraph integration", "at": "2026-12-14T15:13:30+08:00", "id": "1797232410093"}
 {"kind": "update", "commit": "12c7cee", "since": "main", "summary": "README 的 pm init 说明补上会顺带建立 codegraph 索引。", "data": {"applied": ["task T-012"], "files": [".pm/log/2026-12.jsonl", ".pm/project.json", ".pm/state.json", ".pm/structure.json", "README.md", ".pm/tasks/T-012.json"], "changed_dirs": []}, "at": "2026-12-14T15:14:01+08:00", "id": "1797232441736"}
 {"kind": "task-close", "task": "T-012", "summary": "document codegraph integration -> done", "at": "2026-12-14T15:14:01+08:00", "id": "1797232441834"}
+{"kind": "init", "summary": "rule-level baseline", "at": "2026-12-14T15:14:39+08:00", "id": "1797232479334"}
+{"kind": "init", "summary": "rule-level baseline", "at": "2026-12-14T15:14:45+08:00", "id": "1797232485813"}
