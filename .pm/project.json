@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "name": "pm",
+  "name": "project_manager_agent",
   "intro": "pm is a small command-line tool that keeps project state in `.pm/` as plain JSON, prints it when work starts, and rewrites it when work lands. It is aimed at developers and AI agents who need a current answer to where the project is, what works, and what is next without re-exploring the repository.",
   "audience": "developers and AI coding agents working in git repositories",
   "phase": "v0.1 开发中",
