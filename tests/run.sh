@@ -169,6 +169,55 @@ has "manual commit shows up as drift" "$(pm show --brief)" "commits since last s
 git rm -q scratch.txt && git commit -qm "chore: drop scratch"
 
 # --------------------------------------------------------------------------
+section "git-finish cleans the remote branch"
+RG="$PARENT/gf-remote"; RO="$PARENT/gf-remote-origin.git"
+rm -rf "$RG" "$RO" "${PARENT}/gf-remote-wt"
+mkdir -p "$RG" && cd "$RG"
+git init -q -b main . && git config user.email t@e.com && git config user.name t
+git init -q --bare "$RO"
+git remote add origin "$RO"
+printf 'A = 1\n' > app.py
+git add -A && git commit -qm "init"
+git push -q -u origin main
+pm init . >/dev/null 2>&1
+git add -A && git commit -qm "chore: pm" && git push -q origin main
+out=$(git-begin "remote cleanup" --branch feat/remote 2>&1)
+RWT=$(printf '%s\n' "$out" | sed -n 's/^工作目录: //p')
+cd "$RWT" && printf 'B = 2\n' >> app.py
+git push -q -u origin feat/remote
+out=$(git-finish "feat: remote cleanup" --merge --delete --push 2>&1); rc=$?
+eq "finish with origin exit code" "$rc" "0"
+has "finish pushes base" "$out" "已推送 main"
+has "finish reports remote branch removal" "$out" "已删远端分支: origin/feat/remote"
+if git -C "$RO" show-ref --verify -q refs/heads/feat/remote; then
+  bad "remote branch deleted after finish"
+else ok "remote branch deleted after finish"; fi
+cd "$RG"
+
+section "git-finish --prune-remote"
+git push -q origin main:refs/heads/fix/leftover
+out=$(git-finish --prune-remote 2>&1); rc=$?
+eq "prune-remote exit code" "$rc" "0"
+has "prune deletes merged remote branch" "$out" "已删: origin/fix/leftover"
+if git -C "$RO" show-ref --verify -q refs/heads/fix/leftover; then
+  bad "merged remote branch removed"
+else ok "merged remote branch removed"; fi
+printf 'C = 3\n' > extra.py && git add -A && git commit -qm "wip"
+git push -q origin HEAD:refs/heads/feat/wip-keep
+out=$(git-finish --prune-remote 2>&1)
+has "prune keeps unmerged branch" "$out" "保留: feat/wip-keep"
+if git -C "$RO" show-ref --verify -q refs/heads/feat/wip-keep; then
+  ok "unmerged remote branch survives"
+else bad "unmerged remote branch survives"; fi
+out=$(git-finish --prune-remote --dry-run 2>&1)
+has "dry-run prints a summary" "$out" "预演结果"
+if git -C "$RO" show-ref --verify -q refs/heads/feat/wip-keep; then
+  ok "dry-run deletes nothing"
+else bad "dry-run deletes nothing"; fi
+git reset -q --hard HEAD~1
+cd "$WORK" || exit 1
+
+# --------------------------------------------------------------------------
 section "compress without a model degrades"
 long=$(python3 -c 'print("x" * 2500)')
 pm task open --title "long task" --desc "$long" --branch feat/long >/dev/null 2>&1

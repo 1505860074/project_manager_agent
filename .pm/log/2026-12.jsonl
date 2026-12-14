@@ -39,3 +39,6 @@
 {"kind": "task-close", "task": "T-012", "summary": "document codegraph integration -> done", "at": "2026-12-14T15:14:01+08:00", "id": "1797232441834"}
 {"kind": "init", "summary": "rule-level baseline", "at": "2026-12-14T15:14:39+08:00", "id": "1797232479334"}
 {"kind": "init", "summary": "rule-level baseline", "at": "2026-12-14T15:14:45+08:00", "id": "1797232485813"}
+{"kind": "task-open", "task": "T-013", "summary": "git-finish 收尾时清理远端残留分支", "at": "2026-12-14T15:53:48+08:00", "id": "1797234828655"}
+{"kind": "update", "commit": "648e19a", "since": "main", "summary": "git-finish now removes the remote branch it just merged and can sweep leftover merged branches from origin with --prune-remote/--dry-run, backed by new tests and README docs.", "data": {"applied": ["task T-013", "feature +Remote branch cleanup on finish", "feature +Merged remote branch sweep"], "files": [".pm/features.json", ".pm/log/2026-12.jsonl", ".pm/project.json", ".pm/state.json", ".pm/structure.json", "README.md", "bin/git-finish", "tests/run.sh", ".pm/tasks/T-013.json"], "changed_dirs": []}, "at": "2026-12-14T15:56:16+08:00", "id": "1797234976984"}
+{"kind": "task-close", "task": "T-013", "summary": "git-finish 收尾时清理远端残留分支 -> done", "at": "2026-12-14T15:56:17+08:00", "id": "1797234977116"}

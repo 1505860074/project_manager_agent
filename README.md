@@ -149,7 +149,15 @@ git-finish "feat: add retry metrics" --merge --delete --push
 #   2. pm task close
 #   3. commit       state and code in one commit
 #   4. pm compress  only if a description passed the threshold — separate commit
-#   5. merge, clean up, push
+#   5. merge, clean up, push — worktree, local branch and the remote branch
+```
+
+Leftover remote branches are the one thing a forgotten cleanup leaves behind. Sweep them
+with the same tool (safe by default: only branches already merged into `origin/<base>`):
+
+```bash
+git-finish --prune-remote --dry-run   # list what would go
+git-finish --prune-remote             # delete merged remote branches, keep the rest
 ```
 
 `git-begin` prints this at the start of every task:

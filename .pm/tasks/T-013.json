@@ -1,0 +1,45 @@
+{
+  "id": "T-013",
+  "title": "git-finish 收尾时清理远端残留分支",
+  "status": "done",
+  "priority": "P1",
+  "branch": "feat/prune-remote-branch",
+  "base": "main",
+  "opened": "2026-12-14T15:53:48+08:00",
+  "updated": "2026-12-14T15:56:17+08:00",
+  "desc": "git-finish 收尾时清理远端残留分支",
+  "desc_chars": 22,
+  "summary": "",
+  "subtasks": [
+    {
+      "text": "Add --keep-remote-branch, --prune-remote and --dry-run flag parsing with combination guards",
+      "done": true
+    },
+    {
+      "text": "Delete origin/<branch> after a successful push when it is contained in origin/<base>",
+      "done": true
+    },
+    {
+      "text": "Implement --prune-remote to delete remote branches merged into origin/<base>, keeping unmerged and not-yet-pushed ones",
+      "done": true
+    },
+    {
+      "text": "Cover finish-with-origin, prune, keep and dry-run cases in tests/run.sh",
+      "done": true
+    },
+    {
+      "text": "Document the cleanup step and prune-remote usage in README",
+      "done": true
+    }
+  ],
+  "files": [
+    "README.md",
+    "bin/git-finish",
+    "tests/run.sh"
+  ],
+  "commits": [],
+  "blockers": [],
+  "notes": [
+    "git-finish now deletes the remote branch after a successful --merge --delete --push, and gains --prune-remote (with --dry-run) to sweep origin branches already merged into origin/<base>"
+  ]
+}

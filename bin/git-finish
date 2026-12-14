@@ -15,10 +15,16 @@
 #   --push            收尾后 git push origin <基准>（必须和 --merge 一起用）
 #   --keep-worktree   保留工作树（同时保留分支，因为分支正被它检出）
 #   --keep-branch     保留分支
+#   --keep-remote-branch  保留远端同名分支（默认 --delete --push 成功后一并删除）
+#   --prune-remote    只清远端：删掉 origin 上已并入远端基准的分支，不做提交/合并
+#   --dry-run         配合 --prune-remote，只列出可删的远端分支，不删
 #   --pm-note <一句话>  传给 pm update 的权威补充（可选，覆盖模型的猜测）
 #
 # 安全规则:
 #   - 默认不合并、不删除。
+#   - 远端分支只在「本地已并入基准 + 本次推送成功」时才删；没推就不动远端。
+#   - --prune-remote 只删「已并入 origin/<基准>」的分支，本地已并入但远端基准还没
+#     推上去的只提示、不删。
 #   - 有未解决冲突（UU）或未完成的合并时拒绝提交，绝不把冲突标记提交进去。
 #   - 基准分支不在任何工作树中检出时，只做快进，不做真合并；已分叉则报错退出。
 #   - 合并冲突时停在基准工作树里并打印恢复命令，不擅自 abort。
@@ -29,6 +35,7 @@
 set -euo pipefail
 
 MSG=""; BASE=""; MERGE=0; DELETE=0; PUSH=0; KEEP_WT=0; KEEP_BRANCH=0; PM_NOTE=""
+KEEP_REMOTE=0; PRUNE_REMOTE=0; DRY=0
 need_val() { [ -n "${2:-}" ] || { echo "错误: $1 需要一个值" >&2; exit 2; }; }
 
 while [ $# -gt 0 ]; do
@@ -40,6 +47,9 @@ while [ $# -gt 0 ]; do
     --push)          PUSH=1; shift ;;
     --keep-worktree) KEEP_WT=1; shift ;;
     --keep-branch)   KEEP_BRANCH=1; shift ;;
+    --keep-remote-branch) KEEP_REMOTE=1; shift ;;
+    --prune-remote)  PRUNE_REMOTE=1; shift ;;
+    --dry-run)       DRY=1; shift ;;
     -h|--help)       awk 'NR>1 && /^#/ { sub(/^# ?/,""); print; next } NR>1 { exit }' "$0"; exit 0 ;;
     -*)              echo "未知参数: $1" >&2; exit 2 ;;
     *)               if [ -z "$MSG" ]; then MSG="$1"; else echo "多余参数: $1" >&2; exit 2; fi; shift ;;
@@ -53,6 +63,12 @@ if [ "$DELETE" = "1" ] && [ "$MERGE" != "1" ]; then
 fi
 if [ "$PUSH" = "1" ] && [ "$MERGE" != "1" ]; then
   echo "错误: --push 需要配合 --merge（不合并就没有新提交可推）" >&2; exit 2
+fi
+if [ "$DRY" = "1" ] && [ "$PRUNE_REMOTE" != "1" ]; then
+  echo "错误: --dry-run 需要配合 --prune-remote（只对远端清理预演）" >&2; exit 2
+fi
+if [ "$PRUNE_REMOTE" = "1" ] && { [ "$MERGE" = "1" ] || [ -n "$MSG" ]; }; then
+  echo "错误: --prune-remote 只清远端，不能和提交/合并一起用；先清完再单独收尾" >&2; exit 2
 fi
 
 git rev-parse --git-dir >/dev/null 2>&1 || { echo "错误: 当前目录不在 git 仓库内" >&2; exit 1; }
@@ -77,6 +93,17 @@ push_base() {
     return 0
   fi
   git push origin "$1"
+}
+
+# 远端是否配好了 origin
+has_origin() { git remote get-url origin >/dev/null 2>&1; }
+
+# 远端同名分支的状态：0 存在 / 1 不存在 / 2 无法确认（无 origin、网络或权限问题）
+remote_branch_state() {
+  local out
+  has_origin || return 2
+  out=$(git ls-remote --heads origin "refs/heads/$1" 2>/dev/null) || return 2
+  [ -n "$out" ] && return 0 || return 1
 }
 
 # 删掉工作树后，清掉 …-wt/<前缀> 这类空壳目录（只动名字含 -wt 的层级）
@@ -114,6 +141,61 @@ if ! git show-ref --verify -q "refs/heads/$BASE"; then
   fi
   exit 2
 fi
+
+# ── 只清远端：删掉 origin 上已并入远端基准的分支（不提交、不合并）────────────────
+# 判据只看「远端」：origin/<分支> 是 origin/<基准> 的祖先才删。只在本地合并、
+# 还没推上去的分支一律保留，避免删掉远端唯一副本。
+if [ "$PRUNE_REMOTE" = "1" ]; then
+  if ! has_origin; then
+    echo "未配置远端 origin，没有可清理的远端分支"
+    exit 0
+  fi
+  HEADER="远端清理（基准: origin/$BASE）"
+  [ "$DRY" = "1" ] && HEADER="$HEADER［预演，不删任何东西］"
+  echo "$HEADER"
+  git fetch --prune origin >/dev/null 2>&1 \
+    || echo "警告: git fetch 失败，按现有远端引用判断（可能不是最新）" >&2
+  RBASE="refs/remotes/origin/$BASE"
+  if ! git show-ref --verify -q "$RBASE"; then
+    echo "错误: 没有 $RBASE，判断不了哪些分支已并入远端 $BASE" >&2
+    echo "  先 git fetch origin $BASE；基准不是 $BASE 就用 --base 指定" >&2
+    exit 1
+  fi
+  LISTED=0; GONE=0; LEFT=0; FAILED=0
+  while IFS= read -r rb; do
+    [ -n "$rb" ] || continue
+    [ "$rb" = "HEAD" ] && continue
+    [ "$rb" = "$BASE" ] && continue
+    if git merge-base --is-ancestor "refs/remotes/origin/$rb" "$RBASE" 2>/dev/null; then
+      LISTED=$((LISTED + 1))
+      if [ "$DRY" = "1" ]; then
+        echo "  可删: $rb（已并入 origin/$BASE）"
+      elif git push origin --delete "$rb" >/dev/null 2>&1; then
+        echo "  已删: origin/$rb"
+        GONE=$((GONE + 1))
+      else
+        echo "  删除失败: origin/$rb（无权限或受保护分支）" >&2
+        FAILED=$((FAILED + 1))
+      fi
+      continue
+    fi
+    if git show-ref --verify -q "refs/heads/$rb" \
+       && git merge-base --is-ancestor "refs/heads/$rb" "refs/heads/$BASE" 2>/dev/null; then
+      echo "  跳过: $rb（本地已并入 $BASE，远端 $BASE 还没有；推送后再清）"
+    else
+      echo "  保留: $rb（远端还没并入 origin/$BASE）"
+    fi
+    LEFT=$((LEFT + 1))
+  done < <(git for-each-ref --format='%(refname:lstrip=3)' refs/remotes/origin)
+  if [ "$DRY" = "1" ]; then
+    echo "预演结果: 可删 $LISTED 个，保留 $LEFT 个（没有删除任何东西）"
+  else
+    echo "远端清理结果: 已删 $GONE 个，保留 $LEFT 个$( [ "$FAILED" -gt 0 ] && echo "，失败 $FAILED 个" )"
+  fi
+  [ "$FAILED" = "0" ] || exit 1
+  exit 0
+fi
+
 [ "$BRANCH" = "$BASE" ] && { echo "错误: 当前就在基准分支 $BASE 上，不需要合并" >&2; exit 1; }
 
 DIRTY=$(git status --porcelain | wc -l | tr -d ' ')
@@ -270,6 +352,7 @@ if [ "$IS_WT" = "1" ] && [ "$KEEP_WT" = "0" ]; then
 fi
 
 # 4) 删分支（以「是否已并入基准」判定，不看当前 HEAD）
+BRANCH_SHA=$(git rev-parse "$BRANCH")
 if [ "$KEEP_BRANCH" = "0" ]; then
   cd "$PRIMARY"
   holder=$(wt_of_branch "$PRIMARY" "$BRANCH")
@@ -302,6 +385,31 @@ fi
 # 5) 推送
 if [ "$PUSH" = "1" ]; then
   push_base "$BASE" && echo "已推送 $BASE" || { echo "错误: 推送 $BASE 失败，重试: git push origin $BASE" >&2; RC=1; }
+fi
+
+# 6) 删远端同名分支（收尾的最后一环：不删就会在 origin 上越攒越多）
+if [ "$DELETE" = "1" ] && [ "$KEEP_BRANCH" = "0" ] && [ "$KEEP_REMOTE" = "0" ] && [ "$RC" = "0" ]; then
+  if has_origin; then
+    ST=0; remote_branch_state "$BRANCH" || { ST=$?; }
+    if [ "$ST" = "0" ]; then
+      if [ "$PUSH" != "1" ]; then
+        echo "远端分支 origin/$BRANCH 还在（本次没推送，不动远端）。要一起删: git push origin --delete $BRANCH"
+      elif git merge-base --is-ancestor "$BRANCH_SHA" "refs/remotes/origin/$BASE" 2>/dev/null; then
+        if git push origin --delete "$BRANCH" >/dev/null 2>&1; then
+          echo "已删远端分支: origin/$BRANCH"
+        else
+          echo "远端分支未删除: origin/$BRANCH（无权限或受保护分支）" >&2
+          echo "  手工删除: git push origin --delete $BRANCH" >&2
+          RC=1
+        fi
+      else
+        echo "远端分支未删除: origin/$BRANCH（origin/$BASE 还没包含它的提交）" >&2
+      fi
+    elif [ "$ST" = "2" ]; then
+      echo "警告: 查询不到远端分支（网络或权限），origin/$BRANCH 未清理" >&2
+      echo "  确认后手工删除: git push origin --delete $BRANCH" >&2
+    fi
+  fi
 fi
 
 if [ "$RC" != "0" ]; then

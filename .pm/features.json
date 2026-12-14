@@ -280,6 +280,26 @@
       "since": "",
       "source_task": "T-011",
       "confidence": "high"
+    },
+    {
+      "id": "F-029",
+      "name": "Remote branch cleanup on finish",
+      "status": "live",
+      "result": "git-finish --merge --delete --push removes origin/<branch> once its commits are in origin/<base>",
+      "entry": "bin/git-finish",
+      "since": "",
+      "source_task": "T-013",
+      "confidence": "high"
+    },
+    {
+      "id": "F-030",
+      "name": "Merged remote branch sweep",
+      "status": "live",
+      "result": "git-finish --prune-remote deletes origin branches already merged into origin/<base>, with --dry-run preview",
+      "entry": "bin/git-finish",
+      "since": "",
+      "source_task": "T-013",
+      "confidence": "high"
     }
   ]
 }
