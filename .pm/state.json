@@ -11,14 +11,14 @@
   "next": [],
   "counts": {
     "features_live": 0,
-    "features_wip": 0,
+    "features_wip": 2,
     "tasks_open": 0,
-    "tasks_done": 0
+    "tasks_done": 1
   },
   "health": {
     "sync_lag_commits": 0,
-    "last_sync_commit": "",
-    "last_sync_at": ""
+    "last_sync_commit": "2fde196",
+    "last_sync_at": "2026-12-14T12:02:58+08:00"
   },
-  "updated_at": "2026-12-14T12:01:24+08:00"
+  "updated_at": "2026-12-14T12:02:58+08:00"
 }

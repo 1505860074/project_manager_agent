@@ -904,6 +904,20 @@ def ensure_gitignore(p):
     return missing
 
 
+def ensure_gitattributes(p):
+    """Union-merge the append-only journal so two branches never conflict there."""
+    path = os.path.join(p.root, ".gitattributes")
+    line = ".pm/log/*.jsonl merge=union"
+    cur = read_text(path)
+    if line in {l.strip() for l in cur.splitlines()}:
+        return False
+    with open(path, "a", encoding="utf-8") as f:
+        if cur and not cur.endswith("\n"):
+            f.write("\n")
+        f.write(line + "\n")
+    return True
+
+
 def ensure_env(p):
     if not os.path.exists(p.env):
         with open(p.env, "w", encoding="utf-8") as f:
@@ -1054,6 +1068,8 @@ def cmd_init(args):
     added = ensure_gitignore(p)
     if added:
         print("已写入 .gitignore: " + " ".join(added))
+    if ensure_gitattributes(p):
+        print("已写入 .gitattributes: .pm/log/*.jsonl merge=union")
 
     cfg = Cfg(root)
     roles = read_json(p.roles, {}) or {"schema": SCHEMA, "dirs": {}}
@@ -1519,6 +1535,34 @@ def cmd_compress(args):
     return 0
 
 
+def cmd_rollback(args):
+    root, p, cfg = context(args.dir)
+    if not p.exists:
+        print("还没有 .pm 基线，先运行: pm init", file=sys.stderr)
+        return 1
+    if git(["rev-parse", "--git-dir"], cwd=root).returncode != 0:
+        print("错误: 不在 git 仓库内，无法回滚", file=sys.stderr)
+        return 1
+    tracked = [l for l in git_out(["status", "--porcelain", "--", ".pm"],
+                                  cwd=root).splitlines()
+               if l.strip() and not l.startswith("??")]
+    untracked = [l[3:] for l in git_out(["status", "--porcelain", "--", ".pm"],
+                                        cwd=root).splitlines() if l.startswith("??")]
+    if not tracked and not untracked:
+        print("没有需要回滚的 .pm 改动")
+        return 0
+    for l in tracked[:20]:
+        print("  恢复 " + l[3:])
+    if tracked:
+        git(["checkout", "--", ".pm"], cwd=root, check=True)
+        print("已把 .pm 恢复成 HEAD 里的版本")
+    if untracked:
+        print("未跟踪的 .pm 文件（未删除，确认不要可手动删）:")
+        for f in untracked[:20]:
+            print("  " + f)
+    return 0
+
+
 def cmd_repair(args):
     root, p, cfg = context(args.dir)
     if not p.exists:
@@ -1674,6 +1718,10 @@ def build_parser():
     p = sub.add_parser("repair", help="重建 state.json / structure.json")
     p.add_argument("--dir")
     p.set_defaults(func=cmd_repair)
+
+    p = sub.add_parser("rollback", help="把 .pm 恢复到 HEAD 里的版本")
+    p.add_argument("--dir")
+    p.set_defaults(func=cmd_rollback)
 
     p = sub.add_parser("doctor", help="自检")
     p.add_argument("--dir")

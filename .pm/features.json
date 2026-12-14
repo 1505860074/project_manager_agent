@@ -120,6 +120,26 @@
       "since": "",
       "source_task": "",
       "confidence": "low"
+    },
+    {
+      "id": "F-013",
+      "name": "Project state rollback",
+      "status": "wip",
+      "result": "`pm rollback` checks out `.pm/` from HEAD when there are tracked changes and lists untracked `.pm` files without deleting them.",
+      "entry": "bin/pm",
+      "since": "",
+      "source_task": "T-001",
+      "confidence": "high"
+    },
+    {
+      "id": "F-014",
+      "name": "Journal union merge config",
+      "status": "wip",
+      "result": "`pm init` appends `.pm/log/*.jsonl merge=union` to `.gitattributes` so append-only journal files merge without conflicts.",
+      "entry": "bin/pm",
+      "since": "",
+      "source_task": "T-001",
+      "confidence": "high"
     }
   ]
 }

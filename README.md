@@ -176,6 +176,7 @@ layout: scripts/ · src/ · tests/
 | `pm update [--since REF] [--note …]` | refresh structure + semantic state |
 | `pm compress [--threshold N]` | compress over-long task descriptions |
 | `pm repair` | rebuild `state.json` / `structure.json` after a merge conflict |
+| `pm rollback` | restore `.pm/` to the version in HEAD |
 | `pm doctor` | self-check: key, gitignore, sync lag, README block, remote |
 
 ## Where the text comes from

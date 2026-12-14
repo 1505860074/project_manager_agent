@@ -162,6 +162,16 @@ has "doctor warns about origin" "$out" "未配置远端"
 pm repair >/dev/null 2>&1 || bad "repair runs"
 pm repair >/dev/null 2>&1
 eq "repair keeps tree buildable" "$(pm tree | wc -l | awk '{print ($1>0)?"1":"0"}')" "1"
+has "journal uses union merge" "$(cat .gitattributes 2>/dev/null)" ".pm/log/*.jsonl merge=union"
+
+section "rollback"
+printf '\n"junk": true\n}\n' >> .pm/project.json
+out=$(pm rollback 2>&1)
+has "rollback reports restore" "$out" "已把 .pm 恢复成 HEAD"
+hasnt "rollback removed junk" "$(cat .pm/project.json)" "junk"
+out=$(pm rollback 2>&1); rc=$?
+eq "rollback is idempotent" "$rc" "0"
+has "rollback lists untracked files instead of deleting" "$out" "未跟踪"
 
 # --------------------------------------------------------------------------
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
