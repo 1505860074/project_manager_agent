@@ -565,9 +565,15 @@ def priority_key(t):
 
 
 def sync_lag(root):
-    st = read_json(os.path.join(root, ".pm", "state.json"), {}) or {}
-    last = ((st.get("health") or {}).get("last_sync_commit") or "").strip()
-    if not last or not rev_ok(root, last):
+    """Commits made since the last commit that touched .pm.
+
+    Deriving it from history instead of a stored stamp means a clean
+    git-finish always reports 0, with no extra bookkeeping commit.
+    """
+    if not rev_ok(root, "HEAD"):
+        return 0
+    last = git_out(["log", "-1", "--format=%h", "--", ".pm"], cwd=root)
+    if not last:
         return 0
     n = git_out(["rev-list", "--count", "%s..HEAD" % last], cwd=root)
     try:
@@ -1442,7 +1448,17 @@ def cmd_update(args):
 
     since = args.since or last_sync_commit(p)
     commits, stat, diff, untracked = diff_bundle(root, since)
-    nothing = (not since) and diff in ("(no diff)", "") and not untracked and not changed
+    changed_files = [l[3:] for l in git_out(["status", "--porcelain"], cwd=root).splitlines()]
+    # Record touched files BEFORE the model patch, otherwise the model may close
+    # the task and the task no longer counts as "doing".
+    touched = sorted({f for f in changed_files
+                      if f and not f.startswith(".pm/") and not f.endswith(".tmp")})[:80]
+    if touched:
+        for t in load_tasks(p):
+            if t.get("status") in ("doing", "blocked"):
+                t["files"] = sorted(set((t.get("files") or []) + touched))[-80:]
+                save_task(p, t)
+    nothing = (not since) and diff in ("(no diff)", "") and not untracked and not touched
     applied = []
     summary = ""
     if cfg.usable and not nothing:
@@ -1470,14 +1486,6 @@ def cmd_update(args):
 
     head = git_out(["rev-parse", "--short", "HEAD"], cwd=root)
     changed_files = [l[3:] for l in git_out(["status", "--porcelain"], cwd=root).splitlines()]
-    # record which files this task actually touched, so a later session knows where to look
-    touched = sorted({f for f in changed_files
-                      if f and not f.startswith(".pm/") and not f.endswith(".tmp")})[:80]
-    if touched:
-        for t in load_tasks(p):
-            if t.get("status") in ("doing", "blocked"):
-                t["files"] = sorted(set((t.get("files") or []) + touched))[-80:]
-                save_task(p, t)
     append_log(p, {"kind": "update", "commit": head, "since": since or "",
                    "summary": summary or "rule-level update",
                    "data": {"applied": applied[:40],

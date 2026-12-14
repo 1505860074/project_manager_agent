@@ -145,6 +145,10 @@ has "journal records update" "$(cat .pm/log/*.jsonl)" '"kind": "update"'
 eq "task records touched files" \
    "$(python3 -c 'import json;d=json.load(open(".pm/tasks/T-001.json"));print("src/core/scheduler.py" in d["files"])')" \
    "True"
+hasnt "no false sync warning right after finish" "$(pm show --brief)" "since last sync"
+printf 'scratch\n' > scratch.txt && git add -A && git commit -qm "chore: manual commit"
+has "manual commit shows up as drift" "$(pm show --brief)" "commits since last sync"
+git rm -q scratch.txt && git commit -qm "chore: drop scratch"
 
 # --------------------------------------------------------------------------
 section "compress without a model degrades"

@@ -180,6 +180,16 @@
       "since": "",
       "source_task": "T-002",
       "confidence": "high"
+    },
+    {
+      "id": "F-019",
+      "name": "Sync lag reporting",
+      "status": "live",
+      "result": "Reports commits since the last commit that changed .pm, so clean finishes show zero and manual commits appear as drift.",
+      "entry": "bin/pm",
+      "since": "",
+      "source_task": "T-003",
+      "confidence": "high"
     }
   ]
 }

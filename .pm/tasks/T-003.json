@@ -1,0 +1,37 @@
+{
+  "id": "T-003",
+  "title": "fix sync lag and task file recording",
+  "status": "done",
+  "priority": "P1",
+  "branch": "feat/sync",
+  "base": "main",
+  "opened": "2026-12-14T12:05:17+08:00",
+  "updated": "2026-12-14T12:06:03+08:00",
+  "desc": "fix sync lag and task file recording",
+  "desc_chars": 36,
+  "summary": "",
+  "subtasks": [
+    {
+      "text": "Derive sync lag from last commit touching .pm",
+      "done": true
+    },
+    {
+      "text": "Record touched files before model patch",
+      "done": true
+    },
+    {
+      "text": "Add regression tests for clean finish and manual commit drift",
+      "done": true
+    }
+  ],
+  "files": [
+    "bin/pm",
+    "pm/log/2026-12.jsonl",
+    "tests/run.sh"
+  ],
+  "commits": [],
+  "blockers": [],
+  "notes": [
+    "Sync lag now derives from the last commit touching .pm, and touched files are recorded before model updates so closed tasks retain their file list."
+  ]
+}
