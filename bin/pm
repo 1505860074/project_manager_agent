@@ -1055,6 +1055,11 @@ def cmd_init(args):
             project["how_to"]["dev"] = args.run
         write_json(p.project, project)
         print("已创建 .pm/project.json")
+    elif args.phase and project.get("phase") != args.phase:
+        project["phase"] = args.phase
+        project["updated_at"] = now_iso()
+        write_json(p.project, project)
+        print("已更新阶段: %s" % args.phase)
     for path, payload in ((p.milestones, {"schema": SCHEMA, "items": []}),
                           (p.features, {"schema": SCHEMA, "items": []}),
                           (p.roles, {"schema": SCHEMA, "dirs": {}})):
@@ -1465,6 +1470,14 @@ def cmd_update(args):
 
     head = git_out(["rev-parse", "--short", "HEAD"], cwd=root)
     changed_files = [l[3:] for l in git_out(["status", "--porcelain"], cwd=root).splitlines()]
+    # record which files this task actually touched, so a later session knows where to look
+    touched = sorted({f for f in changed_files
+                      if f and not f.startswith(".pm/") and not f.endswith(".tmp")})[:80]
+    if touched:
+        for t in load_tasks(p):
+            if t.get("status") in ("doing", "blocked"):
+                t["files"] = sorted(set((t.get("files") or []) + touched))[-80:]
+                save_task(p, t)
     append_log(p, {"kind": "update", "commit": head, "since": since or "",
                    "summary": summary or "rule-level update",
                    "data": {"applied": applied[:40],
@@ -1532,6 +1545,57 @@ def cmd_compress(args):
         print("已压缩: " + "；".join(done))
     else:
         print("压缩未产生改动")
+    return 0
+
+
+def cmd_milestone(args):
+    root, p, cfg = context(args.dir)
+    if not p.exists:
+        print("还没有 .pm 基线，先运行: pm init", file=sys.stderr)
+        return 1
+    data = read_json(p.milestones, {}) or {"schema": SCHEMA, "items": []}
+    items = data.setdefault("items", [])
+    if args.action == "add":
+        title = (args.title or getattr(args, "title_pos", None) or "").strip()
+        if not title:
+            print("错误: pm milestone add 需要标题，例如 pm milestone add \"发布 v0.1\"",
+                  file=sys.stderr)
+            return 2
+        n = max([int(re.match(r"M-(\d+)", m.get("id", "M-0")).group(1))
+                 for m in items if re.match(r"M-(\d+)", m.get("id", "M-0"))] or [0])
+        item = {"id": "M-%03d" % (n + 1), "title": title, "status": "todo",
+                "target": args.target or "", "opened": now_iso(), "closed": ""}
+        items.append(item)
+        write_json(p.milestones, data)
+        write_state(p)
+        append_log(p, {"kind": "milestone-add", "milestone": item["id"], "summary": title})
+        print("%s %s" % (item["id"], title))
+        return 0
+    if args.action == "list":
+        if not items:
+            print("(无里程碑)")
+            return 0
+        for m in items:
+            print("%s %-6s %s%s" % (m.get("id"), m.get("status"), m.get("title", ""),
+                                    "  (" + m["target"] + ")" if m.get("target") else ""))
+        return 0
+    # done / start
+    mid = args.id
+    if not mid:
+        print("错误: pm milestone %s 需要 --id" % args.action, file=sys.stderr)
+        return 2
+    target = next((m for m in items if m.get("id") == mid), None)
+    if not target:
+        print("错误: 没有里程碑 %s" % mid, file=sys.stderr)
+        return 1
+    target["status"] = "done" if args.action == "done" else "doing"
+    if target["status"] == "done":
+        target["closed"] = now_iso()
+    write_json(p.milestones, data)
+    st = write_state(p)
+    append_log(p, {"kind": "milestone-" + target["status"], "milestone": mid,
+                   "summary": target.get("title", "")})
+    print("%s → %s（进度 %d%%）" % (mid, target["status"], st["progress"]["percent"]))
     return 0
 
 
@@ -1640,6 +1704,11 @@ def cmd_doctor(args):
             ok("README.md 状态区块")
     else:
         warn("没有 README.md")
+    ga = read_text(os.path.join(root, ".gitattributes"))
+    if ".pm/log/*.jsonl merge=union" in ga:
+        ok(".gitattributes 让日志 union 合并")
+    else:
+        warn(".gitattributes 未配置日志 union 合并", "pm init 会补上")
     bad_tasks = [t["id"] for t in load_tasks(p) if t.get("status") not in TASK_STATUS]
     if bad_tasks:
         bad("任务状态非法", ", ".join(bad_tasks[:5]))
@@ -1718,6 +1787,15 @@ def build_parser():
     p = sub.add_parser("repair", help="重建 state.json / structure.json")
     p.add_argument("--dir")
     p.set_defaults(func=cmd_repair)
+
+    p = sub.add_parser("milestone", help="里程碑（进度百分比的唯一来源）")
+    p.add_argument("action", choices=["add", "list", "done", "start"])
+    p.add_argument("title_pos", nargs="?", help="add 时的标题（也可用 --title）")
+    p.add_argument("--title")
+    p.add_argument("--target", help="目标日期，纯文本，例如 2026-12-31")
+    p.add_argument("--id")
+    p.add_argument("--dir")
+    p.set_defaults(func=cmd_milestone)
 
     p = sub.add_parser("rollback", help="把 .pm 恢复到 HEAD 里的版本")
     p.add_argument("--dir")

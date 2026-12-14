@@ -1,0 +1,41 @@
+{
+  "id": "T-002",
+  "title": "add milestone commands and record touched files",
+  "status": "done",
+  "priority": "P1",
+  "branch": "feat/milestones",
+  "base": "main",
+  "opened": "2026-12-14T12:03:13+08:00",
+  "updated": "2026-12-14T12:05:01+08:00",
+  "desc": "add milestone commands and record touched files",
+  "desc_chars": 47,
+  "summary": "",
+  "subtasks": [
+    {
+      "text": "Add pm milestone add/list/done/start in bin/pm",
+      "done": true
+    },
+    {
+      "text": "Record changed files on doing/blocked tasks during pm update",
+      "done": true
+    },
+    {
+      "text": "Add pm doctor check for .pm/log/*.jsonl merge=union in .gitattributes",
+      "done": true
+    },
+    {
+      "text": "Allow pm init --phase to update an existing project phase",
+      "done": true
+    },
+    {
+      "text": "Add tests for milestone progress and touched-file recording",
+      "done": true
+    }
+  ],
+  "files": [],
+  "commits": [],
+  "blockers": [],
+  "notes": [
+    "Implemented pm milestone add/list/done/start, recorded touched files for doing/blocked tasks in pm update, added the doctor .gitattributes check and init --phase update, and added tests."
+  ]
+}

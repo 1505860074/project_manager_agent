@@ -142,6 +142,9 @@ eq "no current task" \
    "$(python3 -c 'import json;print(json.load(open(".pm/state.json"))["current"])')" "None"
 if ls .pm/log/*.jsonl >/dev/null 2>&1; then ok "journal written"; else bad "journal written"; fi
 has "journal records update" "$(cat .pm/log/*.jsonl)" '"kind": "update"'
+eq "task records touched files" \
+   "$(python3 -c 'import json;d=json.load(open(".pm/tasks/T-001.json"));print("src/core/scheduler.py" in d["files"])')" \
+   "True"
 
 # --------------------------------------------------------------------------
 section "compress without a model degrades"
@@ -155,6 +158,15 @@ eq "long description untouched" \
 pm task close --branch feat/long >/dev/null 2>&1
 
 # --------------------------------------------------------------------------
+section "milestones drive progress"
+pm milestone add "ship v0.1" --target 2026-12-31 >/dev/null
+eq "progress is 0 with one open milestone" \
+   "$(python3 -c 'import json;print(json.load(open(".pm/state.json"))["progress"]["percent"])')" "0"
+pm milestone done --id M-001 >/dev/null
+eq "progress reaches 100" \
+   "$(python3 -c 'import json;print(json.load(open(".pm/state.json"))["progress"]["percent"])')" "100"
+has "milestone listed" "$(pm milestone list)" "ship v0.1"
+
 section "doctor / repair"
 out=$(pm doctor 2>&1); rc=$?
 eq "doctor exit code" "$rc" "0"

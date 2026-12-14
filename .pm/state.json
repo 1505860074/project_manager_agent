@@ -10,15 +10,15 @@
   "current": null,
   "next": [],
   "counts": {
-    "features_live": 0,
+    "features_live": 4,
     "features_wip": 2,
     "tasks_open": 0,
-    "tasks_done": 1
+    "tasks_done": 2
   },
   "health": {
-    "sync_lag_commits": 1,
-    "last_sync_commit": "2fde196",
-    "last_sync_at": "2026-12-14T12:02:58+08:00"
+    "sync_lag_commits": 0,
+    "last_sync_commit": "5b2620a",
+    "last_sync_at": "2026-12-14T12:05:01+08:00"
   },
-  "updated_at": "2026-12-14T12:03:13+08:00"
+  "updated_at": "2026-12-14T12:05:01+08:00"
 }

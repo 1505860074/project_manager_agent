@@ -140,6 +140,46 @@
       "since": "",
       "source_task": "T-001",
       "confidence": "high"
+    },
+    {
+      "id": "F-015",
+      "name": "Milestone commands",
+      "status": "live",
+      "result": "pm milestone add/list/done/start creates milestones and updates the progress percentage.",
+      "entry": "bin/pm",
+      "since": "",
+      "source_task": "T-002",
+      "confidence": "high"
+    },
+    {
+      "id": "F-016",
+      "name": "Task touched-file tracking",
+      "status": "live",
+      "result": "pm update records changed files on doing and blocked tasks.",
+      "entry": "bin/pm",
+      "since": "",
+      "source_task": "T-002",
+      "confidence": "high"
+    },
+    {
+      "id": "F-017",
+      "name": "Project phase update",
+      "status": "live",
+      "result": "pm init --phase updates an existing project phase.",
+      "entry": "bin/pm",
+      "since": "",
+      "source_task": "T-002",
+      "confidence": "high"
+    },
+    {
+      "id": "F-018",
+      "name": "gitattributes log-merge check",
+      "status": "live",
+      "result": "pm doctor warns when .pm/log/*.jsonl union merge is not configured.",
+      "entry": "bin/pm",
+      "since": "",
+      "source_task": "T-002",
+      "confidence": "high"
     }
   ]
 }
