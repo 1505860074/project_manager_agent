@@ -175,6 +175,19 @@ eq "progress reaches 100" \
    "$(python3 -c 'import json;print(json.load(open(".pm/state.json"))["progress"]["percent"])')" "100"
 has "milestone listed" "$(pm milestone list)" "ship v0.1"
 
+section "secrets never leave the machine"
+cat > config_secret.py <<'PY'
+API_KEY = "sk-abcdefghijklmnop1234567890"
+DB_PASSWORD = "hunter2hunter2hunter2"
+PY
+git add config_secret.py && git commit -qm "chore: add fake secret for the redaction test"
+out=$(pm update --since HEAD~1 --dry-run 2>&1)
+has "dry run prints the prompt" "$out" "dry run"
+has "redaction marker present" "$out" "***"
+hasnt "api key is redacted" "$out" "sk-abcdefghijklmnop"
+hasnt "password is redacted" "$out" "hunter2hunter2"
+git rm -q config_secret.py && git commit -qm "chore: drop the fake secret"
+
 section "doctor / repair"
 out=$(pm doctor 2>&1); rc=$?
 eq "doctor exit code" "$rc" "0"

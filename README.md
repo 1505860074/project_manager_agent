@@ -201,8 +201,8 @@ Model settings come from the project `.env` (gitignored, and read from the prima
 when you are inside a linked worktree):
 
 ```dotenv
-PM_MODEL=deepseek-v4-flash
-PM_API_BASE=https://api.example.com/v1
+PM_MODEL=gpt-4o-mini
+PM_API_BASE=https://api.openai.com/v1
 PM_API_KEY=
 PM_API_KEY_FROM=
 PM_LANG=en
@@ -210,7 +210,7 @@ PM_DESC_THRESHOLD=2000
 PM_UPDATE=on
 ```
 
-`PM_API_KEY_FROM=ANTHROPIC_AUTH_TOKEN` (or any env var name) keeps the secret out of the file
+`PM_API_KEY_FROM=OPENAI_API_KEY` (or any env var name) keeps the secret out of the file
 entirely. `PM_UPDATE=off` disables the model layer for a repo.
 
 ## Design decisions
@@ -226,6 +226,9 @@ entirely. `PM_UPDATE=off` disables the model layer for a repo.
   heading, using markers, and every original line stays byte-identical and in order.
 - **No hooks installed behind your back.** No `post-commit`, no `post-merge`; a half-finished
   state on the base branch is worse than a warning.
+- **Secrets are redacted before the model sees them.** `pm update` strips API keys, tokens,
+  passwords and private keys from the diff, and `pm update --dry-run` prints exactly what
+  would be sent — nothing leaves the machine until you have seen it.
 
 ## Non-goals
 

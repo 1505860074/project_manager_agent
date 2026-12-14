@@ -200,6 +200,26 @@
       "since": "",
       "source_task": "T-005",
       "confidence": "high"
+    },
+    {
+      "id": "F-021",
+      "name": "Secret redaction",
+      "status": "live",
+      "result": "pm update strips API keys, tokens, passwords and private keys from diff text before model calls.",
+      "entry": "bin/pm",
+      "since": "",
+      "source_task": "T-006",
+      "confidence": "high"
+    },
+    {
+      "id": "F-022",
+      "name": "Update dry-run preview",
+      "status": "live",
+      "result": "pm update --dry-run prints the exact prompt that would be sent and writes nothing.",
+      "entry": "bin/pm",
+      "since": "",
+      "source_task": "T-006",
+      "confidence": "high"
     }
   ]
 }
