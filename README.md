@@ -123,7 +123,8 @@ cd project_manager_agent
 make install            # symlinks pm, git-begin, git-finish into ~/.local/bin
 
 cd /path/to/your/project
-pm init                 # git init if needed, .pm/ baseline, .env template, README pointer
+pm init                 # git init if needed, .pm/ baseline, .env template, README pointer,
+                        # plus a codegraph index when codegraph is installed
 pm show                 # what this project is, right now
 pm tree                 # where everything lives
 ```
