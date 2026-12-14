@@ -190,6 +190,16 @@
       "since": "",
       "source_task": "T-003",
       "confidence": "high"
+    },
+    {
+      "id": "F-020",
+      "name": "Missing baseline warning",
+      "status": "live",
+      "result": "State block tells the user to run pm init --purpose when the project intro is empty.",
+      "entry": "bin/pm",
+      "since": "",
+      "source_task": "T-005",
+      "confidence": "high"
     }
   ]
 }

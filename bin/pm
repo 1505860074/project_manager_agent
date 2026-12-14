@@ -1186,6 +1186,9 @@ def state_block(p, cfg):
         name, prog.get("milestones_done", 0), prog.get("milestones_total", 0)))
     if proj.get("intro"):
         lines.append(T(lang, "介绍: ", "about: ") + proj["intro"])
+    else:
+        lines.append(T(lang, "⚠ 基线未建立：用 pm init --purpose \"一句话说明这个项目做什么\" 补上",
+                       "⚠ no baseline yet: pm init --purpose \"one line about this project\""))
     cur = st.get("current")
     if cur:
         b = (T(lang, "；阻塞: ", "; blocked: ") + "、".join(cur.get("blockers") or [])) \

@@ -60,6 +60,7 @@ section "pm show / tree"
 brief=$(pm show --brief)
 has "state block has project_state" "$brief" "<project_state"
 has "state block lists structure" "$brief" "src/"
+has "state block warns about missing baseline" "$brief" "基线未建立"
 tree=$(pm tree)
 has "tree lists src" "$tree" "src/"
 has "tree lists core" "$tree" "core/"
