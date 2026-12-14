@@ -17,6 +17,7 @@ section(){ printf '\n== %s ==\n' "$1"; }
 
 export PATH="$TOOL/bin:$PATH"
 export PM_NO_MODEL=1     # tests never hit the network
+export PM_SKIP_INDEX=1   # deterministic tests; the index build has its own check
 unset PM_API_KEY PM_API_KEY_FROM PM_API_BASE PM_MODEL PM_LANG PM_DESC_THRESHOLD PM_UPDATE
 
 rm -rf "$WORK" "${PARENT}/$(basename "$WORK")-wt"
@@ -200,6 +201,25 @@ has "redaction marker present" "$out" "***"
 hasnt "api key is redacted" "$out" "sk-abcdefghijklmnop"
 hasnt "password is redacted" "$out" "hunter2hunter2"
 git rm -q config_secret.py && git commit -qm "chore: drop the fake secret"
+
+section "codegraph index build"
+if command -v codegraph >/dev/null 2>&1; then
+  KG="$PARENT/kg-check"
+  rm -rf "$KG" && mkdir -p "$KG/src" && cd "$KG"
+  git init -q -b main . && git config user.email t@e.com && git config user.name t
+  printf 'def add(a, b):\n    return a + b\n' > src/math.py
+  git add -A && git commit -qm "init"
+  env -u PM_SKIP_INDEX pm init . >/dev/null 2>&1
+  if codegraph status --json . 2>/dev/null | grep -q '"initialized":true'; then
+    ok "pm init builds the codegraph index"
+  else
+    bad "pm init builds the codegraph index"
+  fi
+  if [ -f .codegraph/.gitignore ]; then ok "index keeps its own gitignore"; else bad "index keeps its own gitignore"; fi
+  cd "$WORK" || exit 1
+else
+  ok "codegraph not installed, index build skipped"
+fi
 
 section "doctor / repair"
 out=$(pm doctor 2>&1); rc=$?

@@ -1,0 +1,44 @@
+{
+  "id": "T-010",
+  "title": "auto-build the codegraph index during init",
+  "status": "done",
+  "priority": "P1",
+  "branch": "feat/kg",
+  "base": "main",
+  "opened": "2026-12-14T15:09:40+08:00",
+  "updated": "2026-12-14T15:10:52+08:00",
+  "desc": "auto-build the codegraph index during init",
+  "desc_chars": 42,
+  "summary": "",
+  "subtasks": [
+    {
+      "text": "Detect codegraph availability and parse codegraph status --json",
+      "done": true
+    },
+    {
+      "text": "Run codegraph init -y during pm init with timeout and non-blocking warnings",
+      "done": true
+    },
+    {
+      "text": "Add --no-index flag and PM_SKIP_INDEX=1 bypass",
+      "done": true
+    },
+    {
+      "text": "Report codegraph index status in pm doctor",
+      "done": true
+    },
+    {
+      "text": "Add test coverage for index build and skip behavior",
+      "done": true
+    }
+  ],
+  "files": [
+    "bin/pm",
+    "tests/run.sh"
+  ],
+  "commits": [],
+  "blockers": [],
+  "notes": [
+    "pm init now invokes codegraph init -y with a 1800s timeout, skips via --no-index or PM_SKIP_INDEX=1, only warns when codegraph is missing or fails, and doctor reports index file/node counts."
+  ]
+}

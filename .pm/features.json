@@ -250,6 +250,26 @@
       "since": "",
       "source_task": "T-009",
       "confidence": "high"
+    },
+    {
+      "id": "F-026",
+      "name": "codegraph index bootstrap during init",
+      "status": "wip",
+      "result": "pm init builds the codegraph index when available, skips on missing tool or failure with a warning, and supports --no-index / PM_SKIP_INDEX=1.",
+      "entry": "bin/pm",
+      "since": "",
+      "source_task": "T-010",
+      "confidence": "high"
+    },
+    {
+      "id": "F-027",
+      "name": "codegraph status in doctor",
+      "status": "wip",
+      "result": "pm doctor reports whether codegraph is available, whether the index is initialized, and file/node counts.",
+      "entry": "bin/pm",
+      "since": "",
+      "source_task": "T-010",
+      "confidence": "high"
     }
   ]
 }

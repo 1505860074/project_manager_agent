@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -978,6 +979,59 @@ def ensure_gitignore(p):
     return missing
 
 
+def codegraph_available():
+    return shutil.which("codegraph") is not None
+
+
+def codegraph_status(root):
+    """Parsed `codegraph status --json`, or None when unavailable/broken."""
+    if not codegraph_available():
+        return None
+    try:
+        p = subprocess.run(["codegraph", "status", "--json", root],
+                           capture_output=True, text=True, timeout=60)
+        return json.loads(p.stdout)
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        return None
+
+
+def ensure_codegraph(root, enabled=True):
+    """Build the code index when codegraph is installed.
+
+    Never blocks init: a missing tool, a failure or a timeout only produces a
+    warning. `PM_SKIP_INDEX=1` or --no-index turns it off.
+    """
+    if not enabled or os.environ.get("PM_SKIP_INDEX") == "1":
+        print("已跳过代码索引（--no-index 或 PM_SKIP_INDEX=1）")
+        return "skipped"
+    if not codegraph_available():
+        print("提示: 未安装 codegraph，跳过代码索引；装好后运行 codegraph init -y")
+        return "missing"
+    st = codegraph_status(root)
+    if st and st.get("initialized"):
+        print("代码索引已就绪：%d 文件 / %d 节点" %
+              (st.get("fileCount") or 0, st.get("nodeCount") or 0))
+        return "ready"
+    print("正在建立代码索引（codegraph init -y）…")
+    try:
+        p = subprocess.run(["codegraph", "init", "-y", root],
+                           capture_output=True, text=True, timeout=1800)
+    except (OSError, subprocess.SubprocessError) as e:
+        print("警告: codegraph init 无法执行（%s），不影响 pm 基线" % e, file=sys.stderr)
+        return "failed"
+    if p.returncode != 0:
+        print("警告: codegraph init 失败（%s），不影响 pm 基线" %
+              (p.stderr.strip()[:200] or p.stdout.strip()[:200]), file=sys.stderr)
+        return "failed"
+    st = codegraph_status(root)
+    if st and st.get("initialized"):
+        print("代码索引已建立：%d 文件 / %d 节点" %
+              (st.get("fileCount") or 0, st.get("nodeCount") or 0))
+        return "built"
+    print("警告: codegraph init 结束但索引仍未就绪", file=sys.stderr)
+    return "failed"
+
+
 def ensure_gitattributes(p):
     """Union-merge the append-only journal so two branches never conflict there."""
     path = os.path.join(p.root, ".gitattributes")
@@ -1202,6 +1256,8 @@ def cmd_init(args):
 
     persist_hashes(p, roles, res["hashes"])
     write_json(p.structure, res["structure"])
+
+    ensure_codegraph(root, enabled=not args.no_index)
 
     msg = upsert_readme(p, cfg, create=not args.no_readme)
     if msg == "created":
@@ -1819,6 +1875,14 @@ def cmd_doctor(args):
     bad_tasks = [t["id"] for t in load_tasks(p) if t.get("status") not in TASK_STATUS]
     if bad_tasks:
         bad("任务状态非法", ", ".join(bad_tasks[:5]))
+    cg = codegraph_status(root)
+    if cg is None:
+        warn("没有可用的 codegraph", "装好后 codegraph init -y")
+    elif not cg.get("initialized"):
+        warn("代码索引未建立", "pm init 或 codegraph init -y")
+    else:
+        ok("代码索引", "%d 文件 / %d 节点" %
+           (cg.get("fileCount") or 0, cg.get("nodeCount") or 0))
     print()
     if problems:
         print("有 %d 个必须先修的问题" % len(problems))
@@ -1850,6 +1914,7 @@ def build_parser():
     p.add_argument("--phase")
     p.add_argument("--run")
     p.add_argument("--rescan", action="store_true", help="强制重建 structure.json")
+    p.add_argument("--no-index", action="store_true", help="不建立 codegraph 代码索引")
     p.add_argument("--no-readme", action="store_true")
     p.set_defaults(func=cmd_init)
 
