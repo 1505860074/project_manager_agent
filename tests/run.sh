@@ -54,6 +54,11 @@ done
 has ".env template created" "$(cat .env)" "PM_MODEL="
 has ".gitignore ignores .env" "$(cat .gitignore)" ".env"
 has "project records its language" "$(cat .pm/project.json)" '"lang": "zh"'
+pm init . --name "Renamed Project" >/dev/null 2>&1
+eq "init --name renames the project" \
+   "$(python3 -c 'import json;print(json.load(open(".pm/project.json"))["name"])')" "Renamed Project"
+has "state block uses the new name" "$(pm show --brief)" "Renamed Project"
+pm init . --name "pm-test" >/dev/null 2>&1
 has "README points at .pm" "$(cat README.md)" "pm:begin"
 has "init mentions missing key" "$out" "PM_API_KEY"
 

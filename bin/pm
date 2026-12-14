@@ -1119,6 +1119,8 @@ def cmd_init(args):
     first_time = not project
     if first_time:
         project = default_project(root)
+        if args.name:
+            project["name"] = args.name
         if args.purpose:
             project["intro"] = args.purpose
         if args.audience:
@@ -1129,11 +1131,19 @@ def cmd_init(args):
             project["how_to"]["dev"] = args.run
         write_json(p.project, project)
         print("已创建 .pm/project.json")
-    elif args.phase and project.get("phase") != args.phase:
-        project["phase"] = args.phase
-        project["updated_at"] = now_iso()
-        write_json(p.project, project)
-        print("已更新阶段: %s" % args.phase)
+    else:
+        touched = False
+        if args.name and project.get("name") != args.name:
+            project["name"] = args.name
+            touched = True
+            print("已更新项目名: %s" % args.name)
+        if args.phase and project.get("phase") != args.phase:
+            project["phase"] = args.phase
+            touched = True
+            print("已更新阶段: %s" % args.phase)
+        if touched:
+            project["updated_at"] = now_iso()
+            write_json(p.project, project)
     for path, payload in ((p.milestones, {"schema": SCHEMA, "items": []}),
                           (p.features, {"schema": SCHEMA, "items": []}),
                           (p.roles, {"schema": SCHEMA, "dirs": {}})):
@@ -1828,6 +1838,7 @@ def build_parser():
 
     p = sub.add_parser("init", help="建立 .pm 基线（空目录或存量项目）")
     p.add_argument("dir", nargs="?")
+    p.add_argument("--name", help="项目名（默认目录名）")
     p.add_argument("--purpose")
     p.add_argument("--audience")
     p.add_argument("--phase")

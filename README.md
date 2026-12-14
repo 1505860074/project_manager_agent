@@ -1,6 +1,8 @@
-# pm
+# project_manager_agent
 
-**Project state that lives in your repo and updates itself when you commit.**
+**Repository `project_manager_agent` · command `pm`**
+
+Project state that lives in your repo and updates itself when you commit.
 
 ![version](https://img.shields.io/badge/version-0.1.0-blue)
 ![license](https://img.shields.io/badge/license-MIT-green)
@@ -116,8 +118,8 @@ the wording; the layout rules keep it stable.
 ## Quick start
 
 ```bash
-git clone <your-fork-url> pm-tool
-cd pm-tool
+git clone <your-fork-url> project_manager_agent
+cd project_manager_agent
 make install            # symlinks pm, git-begin, git-finish into ~/.local/bin
 
 cd /path/to/your/project

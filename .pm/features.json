@@ -230,6 +230,16 @@
       "since": "",
       "source_task": "T-007",
       "confidence": "high"
+    },
+    {
+      "id": "F-024",
+      "name": "Project rename via init --name",
+      "status": "live",
+      "result": "init accepts --name to set the project name on first init or update it later, and show reflects the new name.",
+      "entry": "bin/pm",
+      "since": "",
+      "source_task": "T-008",
+      "confidence": "high"
     }
   ]
 }
