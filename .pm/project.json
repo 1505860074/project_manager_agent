@@ -31,9 +31,9 @@
     "test": "make test",
     "deploy": "make install"
   },
-  "updated_at": "2026-12-14T14:17:25+08:00",
+  "updated_at": "2026-12-14T15:05:38+08:00",
   "updated_by": {
-    "commit": "4297d27",
+    "commit": "3e31a90",
     "model": "deepseek-v4-flash"
   },
   "lang": "en"

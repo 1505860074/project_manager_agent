@@ -1104,6 +1104,12 @@ def apply_baseline(p, cfg, structure, data, lang):
 def cmd_init(args):
     root = os.path.abspath(args.dir or os.getcwd())
     os.makedirs(root, exist_ok=True)
+    # A .pm inside a subdirectory would be invisible to git-begin and to the
+    # rule that reads the project root, so always initialise the repository root.
+    top = git_out(["rev-parse", "--show-toplevel"], cwd=root)
+    if top and os.path.abspath(top) != root:
+        print("提示: %s 在仓库 %s 内，改为在仓库根初始化" % (root, top))
+        root = top
     made_repo = False
     if git(["rev-parse", "--git-dir"], cwd=root).returncode != 0:
         git(["init", "-b", "main"], cwd=root, check=True)

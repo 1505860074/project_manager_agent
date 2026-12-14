@@ -53,6 +53,13 @@ for f in project.json state.json structure.json roles.json features.json milesto
 done
 has ".env template created" "$(cat .env)" "PM_MODEL="
 has ".gitignore ignores .env" "$(cat .gitignore)" ".env"
+mkdir -p nested/deeper
+pm init nested/deeper >/dev/null 2>&1
+if [ ! -d nested/.pm ] && [ ! -d nested/deeper/.pm ]; then
+  ok "init from a subdirectory writes no nested .pm"
+else
+  bad "init from a subdirectory writes no nested .pm"
+fi
 has "project records its language" "$(cat .pm/project.json)" '"lang": "zh"'
 pm init . --name "Renamed Project" >/dev/null 2>&1
 eq "init --name renames the project" \

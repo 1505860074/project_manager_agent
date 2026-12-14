@@ -240,6 +240,16 @@
       "since": "",
       "source_task": "T-008",
       "confidence": "high"
+    },
+    {
+      "id": "F-025",
+      "name": "Repository-root init",
+      "status": "live",
+      "result": "pm init from a subdirectory initializes at the git repository root instead of creating a nested .pm.",
+      "entry": "bin/pm",
+      "since": "",
+      "source_task": "T-009",
+      "confidence": "high"
     }
   ]
 }
