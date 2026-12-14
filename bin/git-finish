@@ -1,0 +1,313 @@
+#!/usr/bin/env bash
+# git-finish — 改动后收尾：提交 → 合并 → 删工作树 → 删分支
+#
+# 用法:
+#   git-finish "提交说明"                       # 只提交（不合并、不删）
+#   git-finish "提交说明" --merge               # 提交 + 合并到基准分支
+#   git-finish "提交说明" --merge --delete      # 提交 + 合并 + 删工作树 + 删已合并分支
+#   git-finish "提交说明" --merge --base main --push
+#
+# 选项:
+#   --base <分支>     合并基准（默认用开工时 git-begin 记下的 branch.<分支>.gitbase；
+#                     没有记录才退回 main / master；只接受本地分支，可写 origin/x）
+#   --merge           才合并；不加只提交
+#   --delete          才删工作树与已合并分支（必须和 --merge 一起用）
+#   --push            收尾后 git push origin <基准>（必须和 --merge 一起用）
+#   --keep-worktree   保留工作树（同时保留分支，因为分支正被它检出）
+#   --keep-branch     保留分支
+#   --pm-note <一句话>  传给 pm update 的权威补充（可选，覆盖模型的猜测）
+#
+# 安全规则:
+#   - 默认不合并、不删除。
+#   - 有未解决冲突（UU）或未完成的合并时拒绝提交，绝不把冲突标记提交进去。
+#   - 基准分支不在任何工作树中检出时，只做快进，不做真合并；已分叉则报错退出。
+#   - 合并冲突时停在基准工作树里并打印恢复命令，不擅自 abort。
+#   - 删分支前按「是否已并入基准」判断，不看当前 HEAD。
+#   - 提交用 git add -A，未跟踪文件也会一起进。
+#
+# 退出码: 0 成功；1 被拒绝或有步骤失败（会打印原因和处理命令）；2 参数错。
+set -euo pipefail
+
+MSG=""; BASE=""; MERGE=0; DELETE=0; PUSH=0; KEEP_WT=0; KEEP_BRANCH=0; PM_NOTE=""
+need_val() { [ -n "${2:-}" ] || { echo "错误: $1 需要一个值" >&2; exit 2; }; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --base)          need_val "$1" "${2:-}"; BASE="$2"; shift 2 ;;
+    --pm-note)       need_val "$1" "${2:-}"; PM_NOTE="$2"; shift 2 ;;
+    --merge)         MERGE=1; shift ;;
+    --delete)        DELETE=1; shift ;;
+    --push)          PUSH=1; shift ;;
+    --keep-worktree) KEEP_WT=1; shift ;;
+    --keep-branch)   KEEP_BRANCH=1; shift ;;
+    -h|--help)       awk 'NR>1 && /^#/ { sub(/^# ?/,""); print; next } NR>1 { exit }' "$0"; exit 0 ;;
+    -*)              echo "未知参数: $1" >&2; exit 2 ;;
+    *)               if [ -z "$MSG" ]; then MSG="$1"; else echo "多余参数: $1" >&2; exit 2; fi; shift ;;
+  esac
+done
+
+# 工作树留着，分支必然还被它检出，删不掉
+if [ "$KEEP_WT" = "1" ]; then KEEP_BRANCH=1; fi
+if [ "$DELETE" = "1" ] && [ "$MERGE" != "1" ]; then
+  echo "错误: --delete 需要配合 --merge（先合并再清理，避免删掉未合并的分支）" >&2; exit 2
+fi
+if [ "$PUSH" = "1" ] && [ "$MERGE" != "1" ]; then
+  echo "错误: --push 需要配合 --merge（不合并就没有新提交可推）" >&2; exit 2
+fi
+
+git rev-parse --git-dir >/dev/null 2>&1 || { echo "错误: 当前目录不在 git 仓库内" >&2; exit 1; }
+
+REPO=$(git rev-parse --show-toplevel)
+COMMON=$(git rev-parse --path-format=absolute --git-common-dir)
+PRIMARY=$(dirname "$COMMON")
+BRANCH=$(git rev-parse --abbrev-ref HEAD)
+[ "$BRANCH" = "HEAD" ] && { echo "错误: 处于 detached HEAD，先切到分支" >&2; exit 1; }
+
+# 某个分支在哪个工作树上检出（没有则输出空）
+wt_of_branch() {
+  git -C "$1" worktree list --porcelain | awk -v b="refs/heads/$2" '
+    /^worktree /{wt=substr($0,10)}
+    /^branch /{if ($2==b) {print wt; exit}}'
+}
+
+# 没有 origin 时推送只提示不报错（很多本地仓库还没配远端）
+push_base() {
+  if ! git remote get-url origin >/dev/null 2>&1; then
+    echo "未配置远端 origin，跳过推送（以后可: git remote add origin <url>）"
+    return 0
+  fi
+  git push origin "$1"
+}
+
+# 删掉工作树后，清掉 …-wt/<前缀> 这类空壳目录（只动名字含 -wt 的层级）
+prune_empty_wt_parents() {
+  local d; d=$(dirname "$1")
+  while [ -d "$d" ]; do
+    case "$d" in *-wt|*-wt/*) ;; *) return 0 ;; esac
+    [ -z "$(ls -A "$d" 2>/dev/null)" ] || return 0
+    rmdir "$d" 2>/dev/null || return 0
+    d=$(dirname "$d")
+  done
+}
+
+# 基准分支：① --base 指定 ② 开工时 git-begin 记下的 branch.<分支>.gitbase ③ main / master（兼容手工建的分支）
+BASE_SRC=""
+if [ -n "$BASE" ]; then
+  BASE_SRC="--base 指定"
+else
+  REC=$(git config --get "branch.$BRANCH.gitbase" 2>/dev/null || true)
+  if [ -n "$REC" ]; then BASE="$REC"; BASE_SRC="开工时记录"; fi
+fi
+case "$BASE" in origin/*) BASE="${BASE#origin/}" ;; esac
+if [ -z "$BASE" ]; then
+  for b in main master; do
+    git show-ref --verify -q "refs/heads/$b" && { BASE="$b"; BASE_SRC="默认主干"; break; }
+  done
+fi
+[ -n "$BASE" ] || { echo "错误: 没有开工记录，也探测不到 main/master；用 --base 指定合回目标" >&2; exit 1; }
+if ! git show-ref --verify -q "refs/heads/$BASE"; then
+  if [ "$BASE_SRC" = "开工时记录" ]; then
+    echo "错误: 开工时记录的收尾基准 $BASE 已经不是本地分支（可能被上一次收尾删掉了）" >&2
+    echo "  用 --base 指定真正的合回目标，例如: git-finish \"说明\" --merge --base main" >&2
+  else
+    echo "错误: 基准必须是本地分支，找不到 refs/heads/$BASE（--base 不接受 tag 或提交号）" >&2
+  fi
+  exit 2
+fi
+[ "$BRANCH" = "$BASE" ] && { echo "错误: 当前就在基准分支 $BASE 上，不需要合并" >&2; exit 1; }
+
+DIRTY=$(git status --porcelain | wc -l | tr -d ' ')
+AHEAD=$(git rev-list --count "$BASE..$BRANCH" 2>/dev/null || echo 0)
+IS_WT=0; [ "$REPO" != "$PRIMARY" ] && IS_WT=1
+RC=0
+
+echo "仓库: $REPO"
+echo "分支: $BRANCH → 基准: $BASE（$BASE_SRC）   未提交 $DIRTY 处   领先 $AHEAD 个提交"
+[ "$IS_WT" = "1" ] && echo "这是一个链接工作树（主检出: $PRIMARY）"
+
+# 0) 冲突态一律不提交（否则会把 <<<<<<< 标记提交进基准分支）
+if [ -n "$(git ls-files -u)" ]; then
+  echo "错误: 有未解决的合并冲突，不能收尾" >&2
+  echo "  先解决冲突（git status 看 UU 文件）并 git commit，或放弃: git merge --abort" >&2
+  exit 1
+fi
+if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
+  echo "错误: 有未完成的合并（MERGE_HEAD 还在），先 git commit 完成或 git merge --abort 放弃" >&2
+  exit 1
+fi
+
+# ── pm: 提交前更新状态 ──────────────────────────────────────────────────────
+# 状态和代码必须进同一个提交，所以这里在 git add 之前跑。
+# 失败只警告：收尾不能因为模型不可用而失败。
+if [ -d "$REPO/.pm" ] && command -v pm >/dev/null 2>&1 && [ "${PM_NO_UPDATE:-0}" != "1" ]; then
+  echo
+  echo "── pm: 更新项目状态 ──"
+  PM_UPDATE_ARGS=(update --since "$BASE")
+  [ -n "$PM_NOTE" ] && PM_UPDATE_ARGS+=(--note "$PM_NOTE")
+  if ( cd "$REPO" && pm "${PM_UPDATE_ARGS[@]}" ); then :; else
+    echo "警告: pm update 失败，继续收尾（状态可能与代码不同步）" >&2
+  fi
+  ( cd "$REPO" && pm task close --branch "$BRANCH" ) || true
+  DIRTY=$(git status --porcelain | wc -l | tr -d ' ')
+  echo "── pm 之后待提交: $DIRTY 处 ──"
+fi
+
+if [ "$DIRTY" -gt 0 ]; then
+  # pm 更新可能单独产生 .pm 变化；这种情况不该要求人工再补一句提交说明
+  if [ -z "$MSG" ]; then
+    NON_PM=$(git status --porcelain | awk '{print $2}' | grep -vc '^\.pm/' || true)
+    if [ "$NON_PM" = "0" ]; then
+      MSG="chore(pm): sync state"
+      echo "说明: 本次只有 .pm 变化，提交说明自动设为: $MSG"
+    fi
+  fi
+  if [ -z "$MSG" ]; then
+    echo "错误: 有 $DIRTY 处未提交改动，需要提交说明。示例: git-finish \"修复(x): 说明\"" >&2
+    exit 1
+  fi
+  echo "将提交:"
+  git status --short | sed -n '1,20p' | sed 's/^/  /'
+  [ "$DIRTY" -gt 20 ] && echo "  …共 $DIRTY 处"
+fi
+
+# 1) 提交
+if [ "$DIRTY" -gt 0 ]; then
+  if ! git add -A; then
+    echo "错误: git add -A 失败（常见原因: 工作树里有未被 .gitignore 忽略的嵌套 git 仓库，或文件权限问题）" >&2
+    echo "  处理后再收尾；当前改动都还在，未提交。" >&2
+    exit 1
+  fi
+  git commit -q -m "$MSG"
+  echo "已提交: $(git rev-parse --short HEAD)  $MSG"
+else
+  echo "无未提交改动，跳过提交"
+fi
+
+if [ "$MERGE" != "1" ]; then
+  echo "完成（未合并）。要合并请加 --merge"
+  exit 0
+fi
+
+# ── pm: 合并前压缩（独立提交）───────────────────────────────────────────────
+# 只压缩超过阈值的任务描述；没超阈值就什么也不做。
+# 单独提交，所以以后想回滚“压缩”不会碰到功能代码。
+if [ -d "$REPO/.pm" ] && command -v pm >/dev/null 2>&1; then
+  echo
+  echo "── pm: 检查是否需要压缩 ──"
+  if ( cd "$REPO" && pm compress ); then
+    if [ -n "$(git status --porcelain)" ]; then
+      git add -A
+      if git commit -q -m "chore(pm): compress task descriptions"; then
+        echo "已提交压缩: $(git rev-parse --short HEAD)"
+      fi
+    fi
+  else
+    echo "警告: pm compress 失败，跳过（不影响合并）" >&2
+  fi
+fi
+
+# 2) 合并
+AHEAD=$(git rev-list --count "$BASE..$BRANCH")
+if [ "$AHEAD" = "0" ]; then
+  echo "分支相对 $BASE 无新提交，无需合并"
+else
+  BASE_WT=$(wt_of_branch "$REPO" "$BASE")
+  if [ -n "$BASE_WT" ]; then
+    BASE_DIRTY=$(git -C "$BASE_WT" status --porcelain | wc -l | tr -d ' ')
+    if [ "$BASE_DIRTY" != "0" ]; then
+      echo "错误: $BASE 在 $BASE_WT 有 $BASE_DIRTY 处未提交改动，先处理再合并" >&2
+      exit 1
+    fi
+    if git -C "$BASE_WT" merge --ff-only "$BRANCH" >/dev/null 2>&1; then
+      echo "已合并（快进）: $BASE @ $(git -C "$BASE_WT" rev-parse --short HEAD)"
+    else
+      MERGE_OUT=$(git -C "$BASE_WT" merge --no-edit "$BRANCH" 2>&1) || {
+        echo "$MERGE_OUT" >&2
+        echo "错误: 合并失败（通常是冲突），$BASE 在 $BASE_WT 停在未完成状态" >&2
+        echo "  你的分支 $BRANCH 和工作树都没被动过。" >&2
+        echo "  解决冲突后收尾: git -C $BASE_WT add -A && git -C $BASE_WT commit" >&2
+        echo "  放弃本次合并:   git -C $BASE_WT merge --abort" >&2
+        exit 1
+      }
+      echo "已合并（生成合并提交）: $BASE @ $(git -C "$BASE_WT" rev-parse --short HEAD)"
+    fi
+  elif git merge-base --is-ancestor "$BASE" "$BRANCH"; then
+    # 基准分支没被任何工作树检出 → 直接快进指针，不碰工作区
+    git update-ref "refs/heads/$BASE" "$(git rev-parse "$BRANCH")"
+    echo "已快进 $BASE → $(git rev-parse --short "$BRANCH")（基准分支未检出，只移动指针）"
+  else
+    echo "错误: $BASE 与 $BRANCH 已分叉，且 $BASE 未在任何工作树中检出。" >&2
+    echo "      先 git switch $BASE && git merge $BRANCH，或指定 --base" >&2
+    exit 1
+  fi
+fi
+
+# 3) 删工作树
+if [ "$DELETE" != "1" ]; then
+  echo "已合并。工作树与分支保留（加 --delete 自动清理）"
+  if [ "$PUSH" = "1" ]; then
+    push_base "$BASE" && echo "已推送 $BASE" || { echo "错误: 推送 $BASE 失败，重试: git push origin $BASE" >&2; RC=1; }
+  fi
+  [ "$RC" = "0" ] || { echo "主仓: $PRIMARY" >&2; exit 1; }
+  exit 0
+fi
+
+if [ "$IS_WT" = "1" ] && [ "$KEEP_WT" = "0" ]; then
+  cd "$PRIMARY"
+  if git worktree remove "$REPO" 2>/dev/null; then
+    echo "已删工作树: $REPO"
+    prune_empty_wt_parents "$REPO"
+  else
+    echo "工作树未删除: $REPO" >&2
+    if git worktree list --porcelain | grep -Fqx "worktree $REPO"; then
+      echo "  注册还在。先看里面剩了什么:  git -C $REPO status --short" >&2
+      echo "  确认不要了就强删:         git worktree remove --force $REPO" >&2
+    else
+      echo "  git 已摘掉注册，磁盘上只剩这个目录。确认不要了:  rm -rf $REPO" >&2
+    fi
+    RC=1
+  fi
+fi
+
+# 4) 删分支（以「是否已并入基准」判定，不看当前 HEAD）
+if [ "$KEEP_BRANCH" = "0" ]; then
+  cd "$PRIMARY"
+  holder=$(wt_of_branch "$PRIMARY" "$BRANCH")
+  if [ -n "$holder" ] && [ "$holder" = "$PRIMARY" ]; then
+    # 自己正站在这个分支上：基准分支没人占着，就切过去再删
+    if git switch "$BASE" >/dev/null 2>&1; then
+      echo "已切到 $BASE（$BRANCH 的提交已快进进 $BASE）"
+      holder=""
+    fi
+  fi
+  if [ -n "$holder" ]; then
+    echo "分支 $BRANCH 正在 $holder 上检出，未删除。" >&2
+    echo "  先在 $holder 里切到别的分支，或先删掉那个工作树，再执行: git branch -d $BRANCH" >&2
+    RC=1
+  elif git merge-base --is-ancestor "$BRANCH" "$BASE"; then
+    if git branch -D "$BRANCH" >/dev/null 2>&1; then
+      echo "已删分支: $BRANCH"
+    else
+      echo "分支未删除: $BRANCH" >&2
+      echo "  手工删除: git branch -D $BRANCH" >&2
+      RC=1
+    fi
+  else
+    echo "分支未删除: $BRANCH（提交还没并入 $BASE）" >&2
+    echo "  确认要丢弃这次的提交: git branch -D $BRANCH" >&2
+    RC=1
+  fi
+fi
+
+# 5) 推送
+if [ "$PUSH" = "1" ]; then
+  push_base "$BASE" && echo "已推送 $BASE" || { echo "错误: 推送 $BASE 失败，重试: git push origin $BASE" >&2; RC=1; }
+fi
+
+if [ "$RC" != "0" ]; then
+  echo "主仓: $PRIMARY"
+  echo "收尾未完成（退出码 1）：按上面的提示处理后，用 git worktree list 和 git branch 复核，确认没有残留再继续" >&2
+  exit 1
+fi
+echo "收尾完成"
+echo "主仓: $PRIMARY"

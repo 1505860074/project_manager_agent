@@ -1,0 +1,124 @@
+{
+  "schema": 1,
+  "root": {
+    "path": ".",
+    "role": "",
+    "lang": {
+      "other": 0.55,
+      "docs": 0.36,
+      "shell": 0.09
+    },
+    "summary": "",
+    "children": [
+      "bin",
+      "prompts",
+      "tests"
+    ],
+    "children_hash": "52292b22b136",
+    "file_count": 11
+  },
+  "dirs": [
+    {
+      "path": ".",
+      "role": "repository root and project documentation/build orchestration",
+      "file_count": 11,
+      "summary": "Top-level repository files including README, license, Makefile, and the bin, prompts, and tests directories.",
+      "files": [
+        {
+          "path": ".gitignore",
+          "role": "",
+          "core": false,
+          "lines": 4
+        },
+        {
+          "path": "LICENSE",
+          "role": "",
+          "core": false,
+          "lines": 21
+        },
+        {
+          "path": "Makefile",
+          "role": "",
+          "core": true,
+          "lines": 37
+        },
+        {
+          "path": "README.md",
+          "role": "",
+          "core": false,
+          "lines": 255
+        }
+      ],
+      "rest": ""
+    },
+    {
+      "path": "bin",
+      "role": "command-line entrypoints",
+      "file_count": 3,
+      "summary": "Contains the pm CLI plus the git-begin and git-finish git boundary commands.",
+      "files": [
+        {
+          "path": "bin/git-begin",
+          "role": "",
+          "core": true,
+          "lines": 168
+        },
+        {
+          "path": "bin/git-finish",
+          "role": "",
+          "core": true,
+          "lines": 313
+        },
+        {
+          "path": "bin/pm",
+          "role": "",
+          "core": true,
+          "lines": 1700
+        }
+      ],
+      "rest": ""
+    },
+    {
+      "path": "prompts",
+      "role": "prompt templates for pm generation steps",
+      "file_count": 3,
+      "summary": "Markdown prompts for baseline creation, state update, and compression.",
+      "files": [
+        {
+          "path": "prompts/baseline.md",
+          "role": "",
+          "core": true,
+          "lines": 46
+        },
+        {
+          "path": "prompts/compress.md",
+          "role": "",
+          "core": true,
+          "lines": 24
+        },
+        {
+          "path": "prompts/update.md",
+          "role": "",
+          "core": true,
+          "lines": 60
+        }
+      ],
+      "rest": ""
+    },
+    {
+      "path": "tests",
+      "role": "end-to-end test harness",
+      "file_count": 1,
+      "summary": "Shell test runner invoked by the Makefile test target.",
+      "files": [
+        {
+          "path": "tests/run.sh",
+          "role": "",
+          "core": true,
+          "lines": 168
+        }
+      ],
+      "rest": ""
+    }
+  ]
+}

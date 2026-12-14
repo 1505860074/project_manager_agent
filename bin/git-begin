@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# git-begin — 开工脚手架：建分支 + 建独立工作树（多 agent 改同一仓库时互不干扰）
+#
+# 用法:
+#   git-begin "为什么改" --branch feat/x
+#       从你当前所在的分支新建 feat/x，并在 <repo 同级>/<repo>-wt/feat/x 建工作树（默认路径）
+#   git-begin "为什么改" --branch feat/x --worktree ~/red-repos/proj-x
+#       指定工作树路径
+#   git-begin "为什么改" --branch fix/y --inplace
+#       只建/切分支，不建工作树（就在当前检出改）
+#   git-begin "为什么改" --branch feat/x --base develop
+#       指定基准，不跟随当前分支（可传本地分支、origin/x、tag 或提交号）
+#
+# 基准规则: 默认就是「你当前所在的分支」——在哪条分支上开工，就从哪条分支拉。
+#   建分支时把基准记进 branch.<分支名>.gitbase，git-finish 收尾时自动合回这条分支。
+# --branch 必填；分支已存在且没被任何工作树检出时复用。
+# 只建分支和工作树（外加一条 branch 配置），不改提交历史。
+# 退出码: 0 成功；1 不在 git 仓库 / 目标目录已存在 / 分支已被别的树检出；2 参数错。
+set -euo pipefail
+
+REASON=""; BRANCH=""; WORKTREE=""; BASE=""; INPLACE=0; BASE_GIVEN=0
+need_val() { [ -n "${2:-}" ] || { echo "错误: $1 需要一个值" >&2; exit 2; }; }
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --branch)   need_val "$1" "${2:-}"; BRANCH="$2"; shift 2 ;;
+    --worktree) need_val "$1" "${2:-}"; WORKTREE="$2"; shift 2 ;;
+    --base)     need_val "$1" "${2:-}"; BASE="$2"; BASE_GIVEN=1; shift 2 ;;
+    --inplace)  INPLACE=1; shift ;;
+    -h|--help)  awk 'NR>1 && /^#/ { sub(/^# ?/,""); print; next } NR>1 { exit }' "$0"; exit 0 ;;
+    -*)         echo "未知参数: $1" >&2; exit 2 ;;
+    *)          if [ -z "$REASON" ]; then REASON="$1"; else echo "多余参数: $1" >&2; exit 2; fi; shift ;;
+  esac
+done
+
+[ -n "$REASON" ] || { echo '用法: git-begin "为什么改" --branch feat/x [--worktree 路径] [--inplace] [--base main]' >&2; exit 2; }
+[ -n "$BRANCH" ] || { echo "错误: 必须用 --branch 指定分支名（隔离是默认行为，分支名由你定；不要隔离加 --inplace）" >&2; exit 2; }
+case "$BRANCH" in *" "*) echo "错误: 分支名不能含空格" >&2; exit 2 ;; esac
+
+git rev-parse --git-dir >/dev/null 2>&1 || { echo "错误: 当前目录不在 git 仓库内" >&2; exit 1; }
+
+REPO_ROOT=$(git rev-parse --show-toplevel)
+PRIMARY=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+
+wt_of_branch() {
+  git worktree list --porcelain | awk -v b="refs/heads/$1" '
+    /^worktree /{wt=substr($0,10)}
+    /^branch /{if ($2==b) {print wt; exit}}'
+}
+
+# 基准：优先 --base；否则就是「你当前所在的分支」——在哪条分支上开工，就从哪条分支拉
+if [ -z "$BASE" ]; then
+  BASE=$(git symbolic-ref --short -q HEAD || true)
+  if [ -z "$BASE" ]; then
+    echo "错误: 当前处于 detached HEAD（不在任何分支上），无法跟随当前分支" >&2
+    echo "  先切到目标分支，或显式指定: git-begin \"$REASON\" --branch <新分支> --base <基准>" >&2
+    exit 2
+  fi
+fi
+
+git rev-parse --verify -q "HEAD^{commit}" >/dev/null 2>&1 \
+  || { echo "错误: 仓库还没有任何提交，先提交一次再开工" >&2; exit 1; }
+git rev-parse --verify -q "$BASE^{commit}" >/dev/null 2>&1 \
+  || { echo "错误: 基准不存在或不是提交: $BASE" >&2; exit 2; }
+BASE_REF="$BASE"
+
+# 建立基准归属：记进 branch.<分支>.gitbase，git-finish 收尾时据此合回（git branch -d/-m 会自动跟随）
+record_base() {
+  local b="$1" base="$2" rec=""
+  if git show-ref --verify -q "refs/heads/$base"; then
+    rec="$base"
+  else
+    case "$base" in
+      origin/*) if git show-ref --verify -q "refs/heads/${base#origin/}"; then rec="${base#origin/}"; fi ;;
+    esac
+  fi
+  if [ -z "$rec" ]; then
+    echo "提示: 基准 $base 不是本地分支，收尾时请用 --base 指定合回目标"
+  elif git config "branch.$b.gitbase" "$rec"; then
+    echo "已记录收尾基准: $b → $rec（收尾时自动合回它）"
+  else
+    echo "警告: 写入收尾基准失败，收尾时请用 --base 指定" >&2
+  fi
+}
+
+# 复用已有分支时，把它原有的收尾基准告诉你
+existing_base_note() {
+  local rec; rec=$(git config --get "branch.$1.gitbase" 2>/dev/null || true)
+  if [ -n "$rec" ]; then
+    echo "收尾基准: $rec（沿用之前记录）"
+  else
+    echo "提示: 这个分支没有收尾基准记录，收尾时按 main/master 或 --base 处理"
+  fi
+}
+
+echo "本次改动: $REASON"
+if [ "$BASE_GIVEN" = "1" ]; then
+  echo "仓库: $PRIMARY   基准: $BASE_REF（--base 指定）"
+else
+  echo "仓库: $PRIMARY   基准: $BASE_REF（当前所在分支）"
+fi
+
+if [ "$INPLACE" = "1" ]; then
+  HOLDER=$(wt_of_branch "$BRANCH")
+  if [ -n "$HOLDER" ] && [ "$HOLDER" != "$REPO_ROOT" ]; then
+    echo "错误: 分支 $BRANCH 已在 $HOLDER 检出，不能在这里切过去" >&2
+    echo "  换个分支名，或先处理那个工作树: git worktree list" >&2
+    exit 1
+  fi
+  if git show-ref --verify -q "refs/heads/$BRANCH"; then
+    git -C "$REPO_ROOT" switch "$BRANCH" >/dev/null
+    echo "已切到已有分支: $BRANCH（未建工作树）"
+    existing_base_note "$BRANCH"
+  else
+    git -C "$REPO_ROOT" switch -c "$BRANCH" "$BASE_REF" >/dev/null
+    echo "已新建并切到: $BRANCH（未建工作树，基于 $BASE_REF）"
+    record_base "$BRANCH" "$BASE_REF"
+  fi
+  TARGET="$REPO_ROOT"
+  echo "注意: 在主检出直接改，多个 agent 同时改同一仓库会互相覆盖。"
+else
+  if [ -z "$WORKTREE" ]; then
+    WORKTREE="$(dirname "$PRIMARY")/$(basename "$PRIMARY")-wt/$BRANCH"
+  fi
+  case "$WORKTREE" in /*) ;; *) WORKTREE="$PWD/$WORKTREE" ;; esac
+  if [ -e "$WORKTREE" ]; then
+    echo "错误: 工作树目录已存在: $WORKTREE" >&2
+    exit 1
+  fi
+  HOLDER=$(wt_of_branch "$BRANCH")
+  if [ -n "$HOLDER" ] && [ "$HOLDER" = "$REPO_ROOT" ]; then
+    echo "错误: 你当前就在 $BRANCH 上，不能再为它建一个工作树" >&2
+    echo "  想接着改这条分支: 原地改就行，或加 --inplace（不建工作树）" >&2
+    echo "  想另开一条: 换个 --branch 名字" >&2
+    exit 1
+  fi
+  if [ -n "$HOLDER" ]; then
+    echo "错误: 分支 $BRANCH 已在 $HOLDER 检出，不能再建一个工作树" >&2
+    echo "  换个分支名，或先删掉那个工作树: git worktree remove $HOLDER" >&2
+    exit 1
+  fi
+  if git show-ref --verify -q "refs/heads/$BRANCH"; then
+    git worktree add "$WORKTREE" "$BRANCH" >/dev/null
+    echo "已建工作树: $WORKTREE  (复用已有分支 $BRANCH)"
+    existing_base_note "$BRANCH"
+  else
+    git worktree add -b "$BRANCH" "$WORKTREE" "$BASE_REF" >/dev/null
+    echo "已建工作树: $WORKTREE  (新分支 $BRANCH, 基于 $BASE_REF)"
+    record_base "$BRANCH" "$BASE_REF"
+  fi
+  TARGET="$WORKTREE"
+fi
+
+echo "工作目录: $TARGET"
+echo "后续改动都在这个目录里做（用绝对路径，或把会话切过去）。"
+echo "收尾: git-finish \"<commit 说明>\" --merge --delete"
+
+# ── pm: 开工即读 ────────────────────────────────────────────────────────────
+# 把项目现状打给调用者（AI 读的是命令输出，不需要额外记得去读文件）。
+# 任何一步失败都不影响开工。
+if command -v pm >/dev/null 2>&1 && [ -d "$TARGET/.pm" ]; then
+  ( cd "$TARGET" && pm task open --title "$REASON" --branch "$BRANCH" --base "$BASE_REF" ) \
+    || echo "提示: pm task open 失败，本次开工不登记任务" >&2
+  echo
+  ( cd "$TARGET" && pm show --brief ) || echo "提示: pm show 失败" >&2
+elif command -v pm >/dev/null 2>&1; then
+  echo
+  echo "提示: $TARGET 还没有 .pm 基线；需要项目管理的话先运行: pm init"
+fi

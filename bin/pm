@@ -1,0 +1,1700 @@
+#!/usr/bin/env python3
+"""pm — project state anchored to git boundaries.
+
+Artifacts live in <repo>/.pm as plain JSON:
+
+  project.json      what this project is, who uses it, how to run it
+  state.json        generated summary: phase, progress, current task (never edit)
+  structure.json    layered directory map (folders described, not flattened)
+  roles.json        directory description cache, keyed by path
+  milestones.json   milestones — the only source of progress percentage
+  features.json     feature ledger, promoted from finished tasks
+  tasks/T-NNN.json  one file per task (small merge surface in worktrees)
+  log/YYYY-MM.jsonl append-only journal, also keeps compressed text
+
+Exit codes: 0 ok, 1 environment error, 2 usage error.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+VERSION = "0.1.0"
+SCHEMA = 1
+
+TASK_STATUS = ("todo", "doing", "blocked", "done", "cancelled")
+FEATURE_STATUS = ("live", "wip", "planned", "dropped")
+SMALL_DIR = 12
+MAX_DIFF = 30000
+MAX_FILES_PER_DIR = 60
+
+ENTRY_STEMS = {
+    "main", "index", "app", "server", "cli", "cmd", "run", "start", "entry",
+    "manage", "bootstrap", "gateway", "worker", "scheduler", "daemon",
+    "service", "deploy", "install", "build", "make", "setup", "__main__",
+}
+ENTRY_FILES = {
+    "Makefile", "Dockerfile", "docker-compose.yml", "docker-compose.yaml",
+    "Jenkinsfile", "CMakeLists.txt", "pyproject.toml", "package.json",
+    "setup.py", "setup.cfg", "go.mod", "Cargo.toml", "requirements.txt",
+    "Procfile", "justfile",
+}
+SKIP_PARTS = {
+    ".git", ".pm", ".hg", ".svn", "node_modules", "__pycache__", ".venv",
+    "venv", "env", "dist", "build", ".next", ".cache", ".tox", "target",
+    "vendor", ".idea", ".vscode", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+    "site-packages", ".eggs",
+}
+LANG_EXT = {
+    ".py": "python", ".pyi": "python", ".ipynb": "notebook",
+    ".ts": "typescript", ".tsx": "typescript", ".js": "javascript",
+    ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
+    ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".cxx": "cpp",
+    ".hpp": "cpp", ".hh": "cpp", ".cu": "cuda", ".go": "go", ".rs": "rust",
+    ".java": "java", ".kt": "kotlin", ".swift": "swift", ".m": "objc",
+    ".cs": "csharp", ".rb": "ruby", ".php": "php", ".lua": "lua",
+    ".sh": "shell", ".bash": "shell", ".zsh": "shell", ".ps1": "powershell",
+    ".sql": "sql", ".md": "docs", ".rst": "docs", ".txt": "docs",
+    ".json": "json", ".yaml": "yaml", ".yml": "yaml", ".toml": "toml",
+    ".ini": "config", ".cfg": "config", ".conf": "config",
+    ".html": "web", ".css": "web", ".scss": "web", ".vue": "web", ".svelte": "web",
+    ".proto": "proto", ".gradle": "build", ".cmake": "build",
+    ".png": "asset", ".jpg": "asset", ".jpeg": "asset", ".gif": "asset",
+    ".svg": "asset", ".ico": "asset", ".pdf": "asset", ".mp4": "asset",
+    ".csv": "data", ".parquet": "data", ".db": "data", ".sqlite": "data",
+}
+
+CONFIG_LINES = [
+    "# pm — model config for this repo (gitignored)",
+    "#",
+    "# PM_API_KEY      直接写密钥；留空则从 PM_API_KEY_FROM 指定的环境变量读取",
+    "# PM_API_KEY_FROM 环境变量名，例如 ANTHROPIC_AUTH_TOKEN",
+    "# PM_LANG         生成文本的语言：zh / en",
+    "PM_MODEL=deepseek-v4-flash",
+    "PM_API_BASE=https://api.example.com/v1",
+    "PM_API_KEY=",
+    "PM_API_KEY_FROM=",
+    "PM_LANG=zh",
+    "PM_DESC_THRESHOLD=2000",
+    "PM_UPDATE=on",
+]
+
+
+def T(lang, zh, en):
+    return en if lang == "en" else zh
+
+
+class PmError(Exception):
+    pass
+
+
+# --------------------------------------------------------------------------
+# tiny helpers
+# --------------------------------------------------------------------------
+
+def now_iso():
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def git(args, cwd=None, check=False):
+    p = subprocess.run(["git", *args], cwd=cwd, text=True,
+                       capture_output=True, errors="replace")
+    if check and p.returncode != 0:
+        raise PmError(p.stderr.strip() or "git %s 失败" % " ".join(args))
+    return p
+
+
+def git_out(args, cwd=None, default=""):
+    p = git(args, cwd)
+    return p.stdout.strip() if p.returncode == 0 else default
+
+
+def rev_ok(root, ref):
+    if not ref:
+        return False
+    return git(["rev-parse", "--verify", "-q", ref + "^{commit}"], cwd=root).returncode == 0
+
+
+def find_root(start=None):
+    start = start or os.getcwd()
+    p = git(["rev-parse", "--show-toplevel"], cwd=start)
+    if p.returncode == 0 and p.stdout.strip():
+        return p.stdout.strip()
+    cur = Path(start).resolve()
+    for d in [cur, *cur.parents]:
+        if (d / ".pm").is_dir():
+            return str(d)
+    return os.path.abspath(start)
+
+
+def read_json(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return default
+    except json.JSONDecodeError as e:
+        raise PmError("%s 不是合法 JSON：%s" % (path, e))
+
+
+def write_json(path, data):
+    d = os.path.dirname(path)
+    if d:
+        os.makedirs(d, exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(data, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+def read_text(path, limit=None):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read(limit) if limit else f.read()
+    except OSError:
+        return ""
+
+
+# --------------------------------------------------------------------------
+# paths + config
+# --------------------------------------------------------------------------
+
+class Paths:
+    def __init__(self, root):
+        self.root = root
+        self.pm = os.path.join(root, ".pm")
+        self.project = os.path.join(self.pm, "project.json")
+        self.state = os.path.join(self.pm, "state.json")
+        self.structure = os.path.join(self.pm, "structure.json")
+        self.roles = os.path.join(self.pm, "roles.json")
+        self.milestones = os.path.join(self.pm, "milestones.json")
+        self.features = os.path.join(self.pm, "features.json")
+        self.tasks = os.path.join(self.pm, "tasks")
+        self.log = os.path.join(self.pm, "log")
+        self.backup = os.path.join(self.pm, "backup")
+        self.env = os.path.join(root, ".env")
+        self.gitignore = os.path.join(root, ".gitignore")
+        self.readme = os.path.join(root, "README.md")
+
+    @property
+    def exists(self):
+        return os.path.isdir(self.pm)
+
+
+def read_env_file(path):
+    out = {}
+    if not os.path.exists(path):
+        return out
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:]
+            if "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            out[k.strip()] = v.strip().strip('"').strip("'")
+    return out
+
+
+def primary_checkout(root):
+    common = git_out(["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root)
+    return os.path.dirname(common) if common else ""
+
+
+def read_env_for(root):
+    """Merge .env from the primary checkout with the current one.
+
+    .env is gitignored, so a freshly created worktree never has it. Falling back
+    to the primary checkout keeps one key for all worktrees of the same repo.
+    """
+    merged = {}
+    primary = primary_checkout(root)
+    if primary and os.path.abspath(primary) != os.path.abspath(root):
+        merged.update(read_env_file(os.path.join(primary, ".env")))
+    merged.update(read_env_file(os.path.join(root, ".env")))
+    return merged
+
+
+class Cfg:
+    def __init__(self, root):
+        env = read_env_for(root)
+
+        def pick(key, default=None):
+            val = os.environ.get(key)
+            if val:
+                return val
+            return env.get(key, default)
+
+        self.model = pick("PM_MODEL", "")
+        self.base = pick("PM_API_BASE", "")
+        self.key = pick("PM_API_KEY", "")
+        self.key_source = "PM_API_KEY"
+        src = pick("PM_API_KEY_FROM", "")
+        if not self.key and src:
+            self.key = os.environ.get(src, "")
+            self.key_source = "env:%s" % src
+        self.lang = pick("PM_LANG", "zh") or "zh"
+        try:
+            self.threshold = int(pick("PM_DESC_THRESHOLD", "2000"))
+        except (TypeError, ValueError):
+            self.threshold = 2000
+        self.disabled = str(pick("PM_UPDATE", "on")).lower() in ("off", "0", "no", "false")
+        self.no_model = bool(pick("PM_NO_MODEL", ""))
+
+    @property
+    def lang_name(self):
+        return {"zh": "简体中文", "en": "English"}.get(self.lang, self.lang)
+
+    @property
+    def usable(self):
+        return bool(self.model and self.base and self.key) and not self.disabled and not self.no_model
+
+    def why_unusable(self):
+        if self.disabled:
+            return "PM_UPDATE=off"
+        if self.no_model:
+            return "PM_NO_MODEL 已设置"
+        missing = [k for k, v in (("PM_MODEL", self.model),
+                                  ("PM_API_BASE", self.base),
+                                  ("PM_API_KEY", self.key)) if not v]
+        if missing:
+            return "缺少 " + " / ".join(missing)
+        return ""
+
+
+def context(dir_=None):
+    root = find_root(dir_)
+    return root, Paths(root), Cfg(root)
+
+
+# --------------------------------------------------------------------------
+# repository scan
+# --------------------------------------------------------------------------
+
+def lang_of(path):
+    return LANG_EXT.get(os.path.splitext(path)[1].lower(), "other")
+
+
+def list_files(root):
+    p = git(["ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root)
+    files = []
+    if p.returncode == 0:
+        files = [f for f in p.stdout.split("\0") if f]
+    if not files:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [d for d in dirnames if d not in SKIP_PARTS]
+            for fn in filenames:
+                files.append(os.path.relpath(os.path.join(dirpath, fn), root).replace(os.sep, "/"))
+    out = []
+    for f in files:
+        parts = f.split("/")[:-1]
+        if any(part in SKIP_PARTS for part in parts):
+            continue
+        out.append(f)
+    return sorted(set(out))
+
+
+def file_lang_stats(files):
+    counts = {}
+    for f in files:
+        key = lang_of(f)
+        counts[key] = counts.get(key, 0) + 1
+    total = sum(counts.values()) or 1
+    return {k: round(v / total, 2) for k, v in sorted(counts.items(), key=lambda x: -x[1])}
+
+
+def is_core_file(root, rel, role_entry):
+    base = os.path.basename(rel)
+    stem = os.path.splitext(base)[0].lower()
+    if base in ENTRY_FILES:
+        return True
+    if stem in ENTRY_STEMS:
+        return True
+    if role_entry and base in (role_entry.get("core_files") or []):
+        return True
+    ext = os.path.splitext(base)[1].lower()
+    if ext in (".py", ".sh", ".bash", ".js", ".ts", ".pl", ".rb"):
+        try:
+            with open(os.path.join(root, rel), "rb") as f:
+                if f.read(2) == b"#!":
+                    return True
+        except OSError:
+            pass
+    return False
+
+
+def line_count(root, rel, cap=20000):
+    try:
+        n = 0
+        with open(os.path.join(root, rel), "rb") as f:
+            for _ in f:
+                n += 1
+                if n > cap:
+                    break
+        return n
+    except OSError:
+        return 0
+
+
+def dir_hash(files_direct):
+    """Hash of the direct file set. Moving a directory keeps the hash."""
+    h = hashlib.sha1()
+    for f in sorted(files_direct):
+        h.update(os.path.basename(f).encode("utf-8", "replace"))
+        h.update(b"\0")
+    return h.hexdigest()[:12]
+
+
+def rest_text(lang, files_direct, listed):
+    rest = len(files_direct) - len(listed)
+    if rest <= 0:
+        return ""
+    exts = {}
+    for f in files_direct:
+        e = os.path.splitext(f)[1].lstrip(".").lower() or T(lang, "无扩展名", "no-ext")
+        exts[e] = exts.get(e, 0) + 1
+    top = sorted(exts.items(), key=lambda x: -x[1])[:3]
+    sep = "、" if lang != "en" else ", "
+    kinds = sep.join(T(lang, "%d 个 %s", "%d %s") % (n, e) for e, n in top)
+    tests = sum(1 for f in files_direct
+                if re.search(r"(^|/)(test_|tests?/)", f) or "_test." in f)
+    if lang == "en":
+        extra = " (%d of them are tests)" % tests if tests else ""
+        return "…%d more%s: %s" % (rest, extra, kinds)
+    extra = "（其中 %d 个为测试）" % tests if tests else ""
+    return "其余 %d 个%s：%s" % (rest, extra, kinds)
+
+
+def scan(root, roles, lang="zh"):
+    """Scan the working tree and build structure.json content.
+
+    Returns dict with structure, changed dirs, all files, direct file map and
+    the per-directory hash map. Hashes are always computed from the full direct
+    file list, never from the trimmed display list.
+    """
+    files = list_files(root)
+    direct = {}
+    recursive = {}
+    for f in files:
+        d = os.path.dirname(f) or "."
+        direct.setdefault(d, []).append(f)
+        acc = d
+        while True:
+            recursive[acc] = recursive.get(acc, 0) + 1
+            if acc == ".":
+                break
+            acc = os.path.dirname(acc) or "."
+    all_dirs = set(direct) | set(recursive)
+    roles_dirs = (roles or {}).get("dirs") or {}
+    hashes = {}
+    changed = []
+    nodes = []
+    for d in sorted(all_dirs):
+        dfiles = sorted(direct.get(d, []))
+        entry = roles_dirs.get(d) or {}
+        h = dir_hash(dfiles)
+        hashes[d] = h
+        if entry.get("hash") != h:
+            changed.append(d)
+        if len(dfiles) <= SMALL_DIR:
+            listed = dfiles
+        else:
+            listed = [f for f in dfiles if is_core_file(root, f, entry)][:MAX_FILES_PER_DIR]
+        file_roles = entry.get("file_roles") or {}
+        out_files = []
+        for f in listed:
+            base = os.path.basename(f)
+            out_files.append({
+                "path": f,
+                "role": file_roles.get(base, ""),
+                "core": bool(is_core_file(root, f, entry)),
+                "lines": line_count(root, f),
+            })
+        nodes.append({
+            "path": d,
+            "role": entry.get("role", ""),
+            "file_count": recursive.get(d, len(dfiles)),
+            "summary": entry.get("summary", ""),
+            "files": out_files,
+            "rest": rest_text(lang, dfiles, listed),
+        })
+    top = sorted({p.split("/")[0] for p in all_dirs if p != "."})
+    structure = {
+        "schema": SCHEMA,
+        "root": {
+            "path": ".",
+            "role": (roles or {}).get("root_role", ""),
+            "lang": file_lang_stats(files),
+            "summary": (roles or {}).get("root_summary", ""),
+            "children": top,
+            "children_hash": hashlib.sha1("\n".join(top).encode()).hexdigest()[:12],
+            "file_count": len(files),
+        },
+        "dirs": nodes,
+    }
+    return {"structure": structure, "changed": changed, "files": files,
+            "direct": direct, "hashes": hashes}
+
+
+def persist_hashes(p, roles, hashes):
+    """Store hashes for every existing directory and prune dead entries."""
+    roles.setdefault("dirs", {})
+    for d in list(roles["dirs"]):
+        if d not in hashes:
+            del roles["dirs"][d]
+    for d, h in hashes.items():
+        roles["dirs"].setdefault(d, {})["hash"] = h
+    write_json(p.roles, roles)
+    return roles
+
+
+def render_tree(structure, depth=3, only=None, lang="zh"):
+    out = []
+    root = structure.get("root") or {}
+    dirs = structure.get("dirs") or []
+    if only:
+        only = only.strip("/")
+        dirs = [d for d in dirs if d["path"] == only or d["path"].startswith(only + "/")]
+    by_path = {d["path"]: d for d in dirs}
+    children = {}
+    for d in dirs:
+        if d["path"] == ".":
+            continue
+        parent = os.path.dirname(d["path"]) or "."
+        children.setdefault(parent, []).append(d["path"])
+    for v in children.values():
+        v.sort()
+
+    langs = root.get("lang") or {}
+    if root.get("role"):
+        out.append(root["role"])
+    top_langs = " · ".join("%s %d%%" % (k, round(v * 100)) for k, v in list(langs.items())[:3])
+    if top_langs:
+        out.append(T(lang, "语言构成：%s · 共 %d 个文件",
+                     "Languages: %s · %d files") % (top_langs, root.get("file_count", 0)))
+
+    def file_line(f, indent):
+        nm = os.path.basename(f["path"])
+        fr = f.get("role") or ""
+        mark = "★ " if f.get("core") else ""
+        line = indent + mark + nm
+        if fr:
+            line += "  " + fr
+        if f.get("lines"):
+            line += T(lang, "  [%d 行]", "  [%d lines]") % f["lines"]
+        return line
+
+    def walk(path, level):
+        if level >= depth:
+            return
+        for child in children.get(path, []):
+            d = by_path[child]
+            name = os.path.basename(child) + "/"
+            role = d.get("role") or ""
+            line = "  " * level + "├─ " + name
+            if role:
+                line += "  " + role
+            line += "  (%d)" % (d.get("file_count") or 0)
+            out.append(line)
+            if level + 1 < depth:
+                for f in d.get("files") or []:
+                    out.append(file_line(f, "  " * level + "│  "))
+                if d.get("rest"):
+                    out.append("  " * level + "│  " + d["rest"])
+            walk(child, level + 1)
+
+    # files sitting directly in the repository root, listed before the tree
+    root_node = by_path.get(".")
+    if root_node:
+        for f in root_node.get("files") or []:
+            out.append(file_line(f, "  "))
+        if root_node.get("rest"):
+            out.append("  " + root_node["rest"])
+
+    walk(".", 0)
+    return "\n".join(out)
+
+
+# --------------------------------------------------------------------------
+# state
+# --------------------------------------------------------------------------
+
+def load_tasks(p):
+    if not os.path.isdir(p.tasks):
+        return []
+    out = []
+    for name in sorted(os.listdir(p.tasks)):
+        if name.endswith(".json"):
+            t = read_json(os.path.join(p.tasks, name))
+            if isinstance(t, dict) and t.get("id"):
+                out.append(t)
+    return out
+
+
+def save_task(p, task):
+    task["updated"] = now_iso()
+    task["desc_chars"] = len(task.get("desc") or "")
+    write_json(os.path.join(p.tasks, task["id"] + ".json"), task)
+
+
+def next_task_id(tasks):
+    mx = 0
+    for t in tasks:
+        m = re.match(r"T-(\d+)$", t.get("id", ""))
+        if m:
+            mx = max(mx, int(m.group(1)))
+    return "T-%03d" % (mx + 1)
+
+
+def priority_key(t):
+    return ({"P0": 0, "P1": 1, "P2": 2, "P3": 3}.get(t.get("priority", "P2"), 2),
+            t.get("opened", ""))
+
+
+def sync_lag(root):
+    st = read_json(os.path.join(root, ".pm", "state.json"), {}) or {}
+    last = ((st.get("health") or {}).get("last_sync_commit") or "").strip()
+    if not last or not rev_ok(root, last):
+        return 0
+    n = git_out(["rev-list", "--count", "%s..HEAD" % last], cwd=root)
+    try:
+        return int(n or 0)
+    except ValueError:
+        return 0
+
+
+def build_state(p):
+    tasks = load_tasks(p)
+    features = (read_json(p.features, {}) or {}).get("items") or []
+    milestones = (read_json(p.milestones, {}) or {}).get("items") or []
+    project = read_json(p.project, {}) or {}
+    old = read_json(p.state, {}) or {}
+    done = [m for m in milestones if m.get("status") == "done"]
+    total = len(milestones)
+    open_tasks = [t for t in tasks if t.get("status") in ("doing", "blocked", "todo")]
+    open_tasks.sort(key=priority_key)
+    current = next((t for t in open_tasks if t.get("status") in ("doing", "blocked")), None)
+    current = current or (open_tasks[0] if open_tasks else None)
+    nxt = [{"id": t["id"], "title": t.get("title", ""),
+            "status": t.get("status", ""), "priority": t.get("priority", "")}
+           for t in open_tasks if not current or t["id"] != current["id"]][:3]
+    return {
+        "schema": SCHEMA,
+        "_generated": True,
+        "phase": project.get("phase") or old.get("phase", ""),
+        "progress": {
+            "milestones_done": len(done),
+            "milestones_total": total,
+            "percent": round(100 * len(done) / total) if total else 0,
+        },
+        "current": None if not current else {
+            "id": current["id"],
+            "title": current.get("title", ""),
+            "status": current.get("status", ""),
+            "blockers": current.get("blockers") or [],
+        },
+        "next": nxt,
+        "counts": {
+            "features_live": sum(1 for f in features if f.get("status") == "live"),
+            "features_wip": sum(1 for f in features if f.get("status") == "wip"),
+            "tasks_open": len(open_tasks),
+            "tasks_done": sum(1 for t in tasks if t.get("status") in ("done", "cancelled")),
+        },
+        "health": {
+            "sync_lag_commits": sync_lag(p.root),
+            "last_sync_commit": ((old.get("health") or {}).get("last_sync_commit") or ""),
+            "last_sync_at": ((old.get("health") or {}).get("last_sync_at") or ""),
+        },
+        "updated_at": now_iso(),
+    }
+
+
+def write_state(p):
+    st = build_state(p)
+    write_json(p.state, st)
+    return st
+
+
+def mark_synced(p):
+    st = read_json(p.state, {}) or {}
+    st.setdefault("health", {})
+    st["health"]["last_sync_commit"] = git_out(["rev-parse", "--short", "HEAD"], cwd=p.root)
+    st["health"]["last_sync_at"] = now_iso()
+    write_json(p.state, st)
+
+
+# --------------------------------------------------------------------------
+# journal
+# --------------------------------------------------------------------------
+
+def append_log(p, entry):
+    os.makedirs(p.log, exist_ok=True)
+    month = datetime.now().strftime("%Y-%m")
+    path = os.path.join(p.log, month + ".jsonl")
+    eid = "%d" % int(time.time() * 1000)
+    entry = dict(entry)
+    entry.setdefault("at", now_iso())
+    entry["id"] = eid
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    return "%s.jsonl#%s" % (month, eid)
+
+
+def last_sync_commit(p):
+    st = read_json(p.state, {}) or {}
+    ref = ((st.get("health") or {}).get("last_sync_commit") or "").strip()
+    return ref if ref and rev_ok(p.root, ref) else ""
+
+
+# --------------------------------------------------------------------------
+# model
+# --------------------------------------------------------------------------
+
+PROMPT_DIR = Path(os.environ.get("PM_PROMPT_DIR")
+                  or (Path(__file__).resolve().parent.parent / "prompts"))
+
+
+class ModelError(Exception):
+    pass
+
+
+def prompt_text(name):
+    path = PROMPT_DIR / (name + ".md")
+    if not path.exists():
+        raise ModelError("缺少提示词模板：%s" % path)
+    return path.read_text(encoding="utf-8")
+
+
+def fill(template, mapping):
+    for k, v in mapping.items():
+        template = template.replace("{{%s}}" % k, v)
+    return template
+
+
+def parse_json_reply(text):
+    text = (text or "").strip()
+    text = re.sub(r"^```(?:json)?\s*", "", text)
+    text = re.sub(r"\s*```$", "", text)
+    start = text.find("{")
+    end = text.rfind("}")
+    if start < 0 or end < 0:
+        raise ModelError("回复里没有 JSON 对象")
+    try:
+        return json.loads(text[start:end + 1])
+    except json.JSONDecodeError as e:
+        raise ModelError("JSON 解析失败：%s" % e)
+
+
+def model_call(cfg, system, user, max_tokens=1500, timeout=120):
+    if not cfg.usable:
+        raise ModelError(cfg.why_unusable() or "模型不可用")
+    url = cfg.base.rstrip("/") + "/chat/completions"
+    payload = {
+        "model": cfg.model,
+        "messages": [{"role": "system", "content": system},
+                     {"role": "user", "content": user}],
+        "temperature": 0,
+        "max_tokens": max_tokens,
+        "response_format": {"type": "json_object"},
+    }
+    last = None
+    for use_json_mode in (True, False, True):
+        body = dict(payload)
+        if not use_json_mode:
+            body.pop("response_format", None)
+        req = urllib.request.Request(
+            url,
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json",
+                     "Authorization": "Bearer %s" % cfg.key},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8", "replace"))
+        except urllib.error.HTTPError as e:
+            last = "HTTP %s: %s" % (e.code, e.read().decode("utf-8", "replace")[:300])
+            continue
+        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            last = "网络错误：%s" % e
+            continue
+        try:
+            msg = data["choices"][0]["message"]
+            content = msg.get("content") or ""
+            if not content and msg.get("reasoning_content"):
+                raise ModelError("只返回了推理内容（max_tokens 可能不足）")
+            return parse_json_reply(content)
+        except (KeyError, IndexError, TypeError):
+            last = "响应结构异常：%s" % json.dumps(data, ensure_ascii=False)[:300]
+            continue
+        except ModelError as e:
+            last = str(e)
+            continue
+    raise ModelError(last or "未知错误")
+
+
+def project_brief(p):
+    proj = read_json(p.project, {}) or {}
+    lines = ["name: %s" % proj.get("name", os.path.basename(p.root)),
+             "intro: %s" % (proj.get("intro") or "(empty)"),
+             "stack: %s" % ", ".join(proj.get("stack") or [])]
+    if proj.get("how_to"):
+        lines.append("how_to: %s" % json.dumps(proj["how_to"], ensure_ascii=False))
+    return "\n".join(lines)
+
+
+def tasks_brief(tasks):
+    rows = []
+    for t in tasks:
+        if t.get("status") in ("done", "cancelled"):
+            continue
+        rows.append(json.dumps({k: t.get(k) for k in
+                                ("id", "title", "status", "priority", "branch", "blockers")},
+                               ensure_ascii=False))
+    return "\n".join(rows) or "(no open task)"
+
+
+def diff_bundle(root, since):
+    if since and not rev_ok(root, since):
+        since = ""
+    # .pm is the state we are updating; feeding it back to the model is noise.
+    spec = [".", ":(exclude).pm"]
+    if since:
+        log = git_out(["log", "--oneline", "%s..HEAD" % since, "--", ".", ":(exclude).pm"], cwd=root)
+        stat = git_out(["diff", "--stat", since, "--", *spec], cwd=root)
+        diff = git_out(["diff", since, "--", *spec], cwd=root)
+    else:
+        log = git_out(["log", "--oneline", "-15"], cwd=root)
+        stat = git_out(["diff", "--stat", "HEAD", "--", *spec], cwd=root)
+        diff = git_out(["diff", "HEAD", "--", *spec], cwd=root)
+    if len(diff) > MAX_DIFF:
+        diff = diff[:MAX_DIFF] + "\n…(truncated %d chars)" % (len(diff) - MAX_DIFF)
+    changed = git_out(["status", "--porcelain"], cwd=root)
+    untracked = [l[3:] for l in changed.splitlines()
+                 if l.startswith("??") and not l[3:].startswith(".pm/")]
+    note = ""
+    if untracked:
+        note = "untracked files: " + ", ".join(untracked[:30])
+    return log or "(no new commit)", stat or "(no diff stat)", diff or "(no diff)", note
+
+
+def validate_dirs(patch_dirs, known_paths):
+    out = []
+    for d in patch_dirs or []:
+        if not isinstance(d, dict):
+            continue
+        path = (d.get("path") or "").strip().strip("/")
+        if path not in known_paths:
+            continue
+        item = {"path": path}
+        for k in ("role", "summary"):
+            if isinstance(d.get(k), str):
+                item[k] = d[k].strip()[:400]
+        if isinstance(d.get("core_files"), list):
+            item["core_files"] = [str(x) for x in d["core_files"]][:20]
+        out.append(item)
+    return out
+
+
+def describe_dirs(cfg, structure, changed, direct):
+    targets = changed[:40]
+    if not targets:
+        return []
+    payload = [{"path": d, "files": [os.path.basename(x) for x in direct.get(d, [])][:40],
+                "count": len(direct.get(d, []))} for d in targets]
+    system = ("You describe code directories. Answer in %s. Output JSON only, no prose."
+              % cfg.lang_name)
+    user = ("输出语言：%s\n\n这些是仓库中每个目录及其直接文件（文件名即线索，不要编造内容）：\n%s\n\n"
+            "为每个目录写一句话 role（这个目录装的是什么），可选 summary（更具体的说明，"
+            "例如哪几块逻辑、对外暴露什么），以及 core_files（真正承载核心逻辑的文件名，"
+            "最多 5 个；如果整个目录都是核心就全部列出；判断不了就留空）。\n\n"
+            "输出格式：{\"dirs\":[{\"path\":\"src/core\",\"role\":\"…\",\"summary\":\"…\","
+            "\"core_files\":[\"scheduler.py\"]}]}"
+            % (cfg.lang_name, json.dumps(payload, ensure_ascii=False, indent=1)))
+    data = model_call(cfg, system, user, max_tokens=2500)
+    return validate_dirs(data.get("dirs"), set(targets))
+
+
+# --------------------------------------------------------------------------
+# readme pointer
+# --------------------------------------------------------------------------
+
+PM_BEGIN = "<!-- pm:begin -->"
+PM_END = "<!-- pm:end -->"
+
+
+def readme_block(cfg):
+    if cfg.lang == "en":
+        body = ("> **Project state** — progress, feature ledger and the layered map live in `.pm/` "
+                "(managed by pm). Quick look: `pm show` · structure: `pm tree`")
+    else:
+        body = ("> **项目状态**：进度、功能台账与目录说明统一维护在 `.pm/`（由 pm 管理）。"
+                "速查 `pm show` · 结构 `pm tree`")
+    return "%s\n%s\n%s" % (PM_BEGIN, body, PM_END)
+
+
+def upsert_readme(p, cfg, create=True):
+    block = readme_block(cfg)
+    if not os.path.exists(p.readme):
+        if not create:
+            return None
+        title = (read_json(p.project, {}) or {}).get("name") or os.path.basename(p.root)
+        os.makedirs(p.backup, exist_ok=True)
+        with open(p.readme, "w", encoding="utf-8") as f:
+            f.write("# %s\n\n%s\n" % (title, block))
+        return "created"
+    original = read_text(p.readme)
+    os.makedirs(p.backup, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    with open(os.path.join(p.backup, "README.%s.md" % stamp), "w", encoding="utf-8") as f:
+        f.write(original)
+    if PM_BEGIN in original and PM_END in original:
+        head = original.split(PM_BEGIN)[0]
+        tail = original.split(PM_END, 1)[1]
+        updated = head + block + tail
+        if updated == original:
+            return "unchanged"
+        with open(p.readme, "w", encoding="utf-8") as f:
+            f.write(updated)
+        return "updated"
+    lines = original.splitlines()
+    insert_at = 0
+    for i, line in enumerate(lines[:40]):
+        if re.match(r"^#\s+\S", line):
+            insert_at = i + 1
+            break
+    # Insert whole lines only. Every existing line stays byte-identical and in
+    # the same order, so a project README can never be rewritten by accident.
+    merged = lines[:insert_at] + [""] + block.splitlines() + [""] + lines[insert_at:]
+    text = "\n".join(merged)
+    if original.endswith("\n"):
+        text += "\n"
+    with open(p.readme, "w", encoding="utf-8") as f:
+        f.write(text)
+    return "inserted"
+
+
+def ensure_gitignore(p):
+    needed = [".env", ".pm/backup/", "__pycache__/", "*.pyc"]
+    existing = read_text(p.gitignore)
+    have = {l.strip() for l in existing.splitlines()}
+    missing = [n for n in needed if n not in have]
+    if not missing:
+        return []
+    with open(p.gitignore, "a", encoding="utf-8") as f:
+        if existing and not existing.endswith("\n"):
+            f.write("\n")
+        if "# pm" not in existing:
+            f.write("# pm\n")
+        for n in missing:
+            f.write(n + "\n")
+    return missing
+
+
+def ensure_env(p):
+    if not os.path.exists(p.env):
+        with open(p.env, "w", encoding="utf-8") as f:
+            f.write("\n".join(CONFIG_LINES) + "\n")
+        return "created"
+    existing = read_env_file(p.env)
+    missing = []
+    for line in CONFIG_LINES:
+        if line.startswith("#") or "=" not in line:
+            continue
+        key = line.split("=", 1)[0]
+        if key not in existing:
+            missing.append(line)
+    if missing:
+        cur = read_text(p.env)
+        with open(p.env, "a", encoding="utf-8") as f:
+            if cur and not cur.endswith("\n"):
+                f.write("\n")
+            f.write("\n".join(missing) + "\n")
+        return "appended"
+    return "unchanged"
+
+
+# --------------------------------------------------------------------------
+# commands
+# --------------------------------------------------------------------------
+
+def default_project(root):
+    return {
+        "schema": SCHEMA,
+        "name": os.path.basename(root),
+        "intro": "",
+        "audience": "",
+        "phase": "",
+        "stack": [],
+        "entrypoints": [],
+        "how_to": {"dev": "", "test": "", "deploy": ""},
+        "updated_at": now_iso(),
+        "updated_by": {"commit": "", "model": ""},
+    }
+
+
+def dependency_hints(root, files):
+    hints = []
+    for name in ("package.json", "pyproject.toml", "requirements.txt", "CMakeLists.txt",
+                 "go.mod", "Cargo.toml", "Dockerfile", "Makefile", "Jenkinsfile"):
+        for f in files:
+            if os.path.basename(f) == name:
+                hints.append("== %s ==\n%s" % (f, read_text(os.path.join(root, f), 1500).strip()))
+                break
+    return "\n\n".join(hints) or "(no manifest found)"
+
+
+def apply_baseline(p, cfg, structure, data, lang):
+    project = read_json(p.project, {}) or default_project(p.root)
+    pin = data.get("project") or {}
+    for k in ("name", "intro", "audience"):
+        if isinstance(pin.get(k), str) and pin[k].strip():
+            project[k] = pin[k].strip()
+    if isinstance(pin.get("stack"), list):
+        project["stack"] = [str(x) for x in pin["stack"]][:20]
+    if isinstance(pin.get("entrypoints"), list):
+        eps = []
+        for e in pin["entrypoints"][:10]:
+            if isinstance(e, dict) and e.get("name"):
+                eps.append({"name": str(e.get("name")),
+                            "cmd": str(e.get("cmd") or ""),
+                            "file": str(e.get("file") or "")})
+        project["entrypoints"] = eps
+    if isinstance(pin.get("how_to"), dict):
+        for k in ("dev", "test", "deploy"):
+            if isinstance(pin["how_to"].get(k), str):
+                project["how_to"][k] = pin["how_to"][k].strip()
+    if not project.get("stack"):
+        project["stack"] = [k for k, v in (structure["root"].get("lang") or {}).items()
+                            if k not in ("other", "asset", "docs") and v >= 0.05]
+    project["updated_at"] = now_iso()
+    project["updated_by"] = {"commit": git_out(["rev-parse", "--short", "HEAD"], cwd=p.root),
+                             "model": cfg.model}
+    write_json(p.project, project)
+
+    roles = read_json(p.roles, {}) or {"schema": SCHEMA, "dirs": {}}
+    known = {d["path"] for d in structure["dirs"]}
+    for d in validate_dirs(data.get("dirs"), known):
+        entry = roles["dirs"].setdefault(d["path"], {})
+        for k in ("role", "summary", "core_files"):
+            if k in d:
+                entry[k] = d[k]
+    write_json(p.roles, roles)
+
+    feats = read_json(p.features, {}) or {"schema": SCHEMA, "items": []}
+    existing = {f.get("name", "").lower() for f in feats["items"]}
+    n = max([int(re.match(r"F-(\d+)", f.get("id", "F-0")).group(1))
+             for f in feats["items"] if re.match(r"F-(\d+)", f.get("id", "F-0"))] or [0])
+    for f in data.get("features") or []:
+        if not isinstance(f, dict):
+            continue
+        name = (f.get("name") or "").strip()[:120]
+        if not name or name.lower() in existing:
+            continue
+        n += 1
+        feats["items"].append({"id": "F-%03d" % n, "name": name, "status": "planned",
+                               "result": "", "entry": str(f.get("entry") or ""),
+                               "since": "", "source_task": "", "confidence": "low"})
+        existing.add(name.lower())
+    write_json(p.features, feats)
+    return roles
+
+
+def cmd_init(args):
+    root = os.path.abspath(args.dir or os.getcwd())
+    os.makedirs(root, exist_ok=True)
+    made_repo = False
+    if git(["rev-parse", "--git-dir"], cwd=root).returncode != 0:
+        git(["init", "-b", "main"], cwd=root, check=True)
+        made_repo = True
+        print("已 git init -b main")
+    p = Paths(root)
+    existed = p.exists
+    os.makedirs(p.tasks, exist_ok=True)
+    os.makedirs(p.log, exist_ok=True)
+    os.makedirs(p.backup, exist_ok=True)
+
+    project = read_json(p.project)
+    first_time = not project
+    if first_time:
+        project = default_project(root)
+        if args.purpose:
+            project["intro"] = args.purpose
+        if args.audience:
+            project["audience"] = args.audience
+        if args.phase:
+            project["phase"] = args.phase
+        if args.run:
+            project["how_to"]["dev"] = args.run
+        write_json(p.project, project)
+        print("已创建 .pm/project.json")
+    for path, payload in ((p.milestones, {"schema": SCHEMA, "items": []}),
+                          (p.features, {"schema": SCHEMA, "items": []}),
+                          (p.roles, {"schema": SCHEMA, "dirs": {}})):
+        if not os.path.exists(path):
+            write_json(path, payload)
+
+    # .env must exist before Cfg() reads it, otherwise a fresh project comes up
+    # with no model/base even though the template defines them.
+    if ensure_env(p) == "created":
+        print("已创建 .env 模板（已加入 .gitignore）")
+    added = ensure_gitignore(p)
+    if added:
+        print("已写入 .gitignore: " + " ".join(added))
+
+    cfg = Cfg(root)
+    roles = read_json(p.roles, {}) or {"schema": SCHEMA, "dirs": {}}
+    res = scan(root, roles, cfg.lang)
+
+    need_baseline = cfg.usable and not (roles.get("dirs")) and not project.get("intro")
+    baseline_done = False
+    if need_baseline:
+        try:
+            user = fill(prompt_text("baseline"), {
+                "LANG": cfg.lang_name,
+                "FILES": "\n".join(res["files"][:400]) +
+                         ("\n…total %d files" % len(res["files"]) if len(res["files"]) > 400 else ""),
+                "DIRS": json.dumps([{"path": d["path"], "count": d["file_count"]}
+                                    for d in res["structure"]["dirs"][:60]],
+                                   ensure_ascii=False, indent=1),
+                "HINTS": dependency_hints(root, res["files"]),
+                "README": (read_text(p.readme, 4000) or "(no README)"),
+            })
+            data = model_call(cfg, "You build project baselines. Output JSON only.", user,
+                              max_tokens=4000)
+            roles = apply_baseline(p, cfg, res["structure"], data, cfg.lang)
+            res = scan(root, roles, cfg.lang)
+            baseline_done = True
+            print("基线已由模型生成（%s）" % cfg.model)
+        except ModelError as e:
+            print("提示: 模型不可用（%s），本次只做规则层基线" % e, file=sys.stderr)
+    elif not cfg.usable:
+        print("提示: %s，本次只做规则层基线；填好 .env 后运行 pm update 补全描述"
+              % (cfg.why_unusable() or "模型未启用"))
+
+    persist_hashes(p, roles, res["hashes"])
+    write_json(p.structure, res["structure"])
+
+    msg = upsert_readme(p, cfg, create=not args.no_readme)
+    if msg == "created":
+        print("已创建 README.md（只含指向 .pm 的说明）")
+    elif msg == "inserted":
+        print("已在 README.md 插入项目状态区块（原有内容未改动）")
+    elif msg == "updated":
+        print("已更新 README.md 里的项目状态区块")
+    elif msg == "unchanged":
+        print("README.md 无需改动")
+    if not cfg.key:
+        print("⚠ 请在 .env 填写 PM_API_KEY，或设置 PM_API_KEY_FROM 指向已有环境变量；"
+              "在此之前 update 只做规则层、compress 跳过", file=sys.stderr)
+
+    write_state(p)
+    append_log(p, {"kind": "init",
+                   "summary": "baseline" if baseline_done else "rule-level baseline"})
+
+    if made_repo and not git_out(["rev-list", "-n", "1", "HEAD"], cwd=root):
+        if git_out(["status", "--porcelain"], cwd=root):
+            git(["add", "-A"], cwd=root)
+            git(["commit", "-q", "-m", "chore: initialize pm baseline"], cwd=root)
+            print("已建立初始提交")
+    elif not existed:
+        print("提示: 仓库已有内容，未自动提交；确认后执行 git add -A && git commit")
+    print("项目: %s" % root)
+    print("下一步: pm show（现状） · pm tree（结构） · git-begin \"理由\" --branch feat/x（开工）")
+    return 0
+
+
+def state_block(p, cfg):
+    st = read_json(p.state, {}) or {}
+    proj = read_json(p.project, {}) or {}
+    structure = read_json(p.structure, {}) or {}
+    lag = sync_lag(p.root)
+    lang = cfg.lang
+    prog = st.get("progress") or {}
+    lines = ['<project_state source=".pm" phase="%s" progress="%d%%" updated="%s">' % (
+        st.get("phase") or "-", prog.get("percent", 0), st.get("updated_at") or "?")]
+    name = proj.get("name") or os.path.basename(p.root)
+    lines.append(T(lang, "%s · 里程碑 %d/%d", "%s · milestones %d/%d") % (
+        name, prog.get("milestones_done", 0), prog.get("milestones_total", 0)))
+    if proj.get("intro"):
+        lines.append(T(lang, "介绍: ", "about: ") + proj["intro"])
+    cur = st.get("current")
+    if cur:
+        b = (T(lang, "；阻塞: ", "; blocked: ") + "、".join(cur.get("blockers") or [])) \
+            if cur.get("blockers") else ""
+        lines.append(T(lang, "当前: %s %s [%s]%s", "current: %s %s [%s]%s") % (
+            cur.get("id"), cur.get("title"), cur.get("status"), b))
+    else:
+        lines.append(T(lang, "当前: 无进行中任务", "current: none"))
+    nxt = st.get("next") or []
+    if nxt:
+        lines.append(T(lang, "待办: ", "next: ") +
+                     " · ".join("%s %s" % (t["id"], t["title"]) for t in nxt))
+    c = st.get("counts") or {}
+    if c:
+        lines.append(T(lang, "功能 %d 已上线 / %d 开发中 · 任务 %d 未完成 / %d 已完成",
+                       "features %d live / %d wip · tasks %d open / %d done") % (
+            c.get("features_live", 0), c.get("features_wip", 0),
+            c.get("tasks_open", 0), c.get("tasks_done", 0)))
+    kids = (structure.get("root") or {}).get("children") or []
+    if kids:
+        lines.append(T(lang, "结构: ", "layout: ") + " · ".join(k + "/" for k in kids[:12]))
+    if lag:
+        lines.append(T(lang, "⚠ 距上次同步 %d 个提交，收尾时 git-finish 会一并补上",
+                       "⚠ %d commits since last sync; git-finish will fold them in") % lag)
+    lines.append(T(lang, "详情: pm show --full · 结构: pm tree · 任务: pm task list",
+                   "detail: pm show --full · tree: pm tree · tasks: pm task list"))
+    lines.append("</project_state>")
+    return "\n".join(lines)
+
+
+def cmd_show(args):
+    root, p, cfg = context(args.dir)
+    if not p.exists:
+        print("这个仓库还没有 .pm 基线，先运行: pm init", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps({
+            "project": read_json(p.project, {}),
+            "state": read_json(p.state, {}),
+            "structure": read_json(p.structure, {}),
+            "features": (read_json(p.features, {}) or {}).get("items", []),
+            "milestones": (read_json(p.milestones, {}) or {}).get("items", []),
+            "tasks": load_tasks(p),
+        }, ensure_ascii=False, indent=2))
+        return 0
+    if args.brief:
+        print(state_block(p, cfg))
+        return 0
+    proj = read_json(p.project, {}) or {}
+    print("== %s ==" % (proj.get("name") or os.path.basename(root)))
+    if proj.get("intro"):
+        print(proj["intro"])
+    if proj.get("audience"):
+        print(T(cfg.lang, "读者: ", "audience: ") + proj["audience"])
+    if proj.get("stack"):
+        print(T(cfg.lang, "技术栈: ", "stack: ") + " · ".join(proj["stack"]))
+    print()
+    print(state_block(p, cfg))
+    if proj.get("entrypoints"):
+        print("\n" + T(cfg.lang, "入口:", "entrypoints:"))
+        for e in proj["entrypoints"]:
+            print("  - %s: %s" % (e.get("name"), e.get("cmd") or e.get("file") or ""))
+    how = proj.get("how_to") or {}
+    if any(how.values()):
+        print("\n" + T(cfg.lang, "怎么跑:", "how to run:"))
+        for k, v in how.items():
+            if v:
+                print("  - %s: %s" % (k, v))
+    structure = read_json(p.structure, {}) or {}
+    if structure.get("dirs"):
+        print("\n" + T(cfg.lang, "结构:", "structure:"))
+        print(render_tree(structure, depth=2 if not args.full else 3, lang=cfg.lang))
+    if args.full:
+        feats = (read_json(p.features, {}) or {}).get("items", [])
+        if feats:
+            print("\n" + T(cfg.lang, "功能台账:", "features:"))
+            for f in feats:
+                print("  %s %-8s %s%s" % (f.get("id"), f.get("status"), f.get("name"),
+                                          "  (" + f["entry"] + ")" if f.get("entry") else ""))
+        tasks = load_tasks(p)
+        if tasks:
+            print("\n" + T(cfg.lang, "任务:", "tasks:"))
+            for t in sorted(tasks, key=priority_key):
+                print("  %s %-9s %-3s %s" % (t.get("id"), t.get("status"),
+                                             t.get("priority", ""), t.get("title", "")))
+    return 0
+
+
+def cmd_tree(args):
+    root, p, cfg = context(args.dir)
+    if not p.exists:
+        print("还没有 .pm 基线，先运行: pm init", file=sys.stderr)
+        return 1
+    structure = read_json(p.structure, {})
+    if not structure:
+        print("structure.json 缺失，运行 pm repair", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(structure, ensure_ascii=False, indent=2))
+        return 0
+    print(render_tree(structure, depth=args.depth, only=args.path, lang=cfg.lang))
+    return 0
+
+
+def cmd_task(args):
+    root, p, cfg = context(args.dir)
+    if not p.exists:
+        print("还没有 .pm 基线，先运行: pm init", file=sys.stderr)
+        return 1
+    tasks = load_tasks(p)
+    if args.action == "open":
+        title = (args.title or "").strip()
+        if not title:
+            print("错误: pm task open --title 必填", file=sys.stderr)
+            return 2
+        branch = args.branch or git_out(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root)
+        for t in tasks:
+            if t.get("branch") == branch and t.get("status") not in ("done", "cancelled"):
+                print("%s 已是 %s 的进行中任务: %s" % (t["id"], branch, t.get("title")))
+                return 0
+        task = {
+            "id": next_task_id(tasks),
+            "title": title,
+            "status": "doing",
+            "priority": args.priority or "P1",
+            "branch": branch,
+            "base": args.base or "",
+            "opened": now_iso(),
+            "updated": now_iso(),
+            "desc": args.desc or title,
+            "desc_chars": len(args.desc or title),
+            "summary": "",
+            "subtasks": [],
+            "files": [],
+            "commits": [],
+            "blockers": [],
+            "notes": [],
+        }
+        save_task(p, task)
+        append_log(p, {"kind": "task-open", "task": task["id"], "summary": title})
+        write_state(p)
+        print("%s %s（分支 %s）" % (task["id"], title, branch))
+        return 0
+    if args.action == "close":
+        branch = args.branch or git_out(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root)
+        if args.id:
+            target = next((t for t in tasks if t["id"] == args.id), None)
+        else:
+            target = next((t for t in tasks if t.get("branch") == branch
+                           and t.get("status") not in ("done", "cancelled")), None)
+        if not target:
+            print("提示: 没找到对应任务（分支 %s），跳过" % branch)
+            return 0
+        status = args.status or "done"
+        if status not in TASK_STATUS:
+            print("错误: status 只能是 %s" % " / ".join(TASK_STATUS), file=sys.stderr)
+            return 2
+        target["status"] = status
+        base = target.get("base") or ""
+        if base:
+            commits = [l.split(" ")[0] for l in
+                       git_out(["rev-list", "--oneline", "%s..HEAD" % base],
+                               cwd=root).splitlines() if l]
+            target["commits"] = (target.get("commits") or []) + commits
+            target["commits"] = target["commits"][-50:]
+        save_task(p, target)
+        append_log(p, {"kind": "task-close", "task": target["id"],
+                       "summary": "%s -> %s" % (target.get("title", ""), status)})
+        write_state(p)
+        print("%s → %s" % (target["id"], status))
+        return 0
+    if not tasks:
+        print("(无任务)")
+        return 0
+    for t in sorted(tasks, key=priority_key):
+        print("%s %-9s %-3s %s" % (t["id"], t.get("status"), t.get("priority", ""),
+                                   t.get("title", "")))
+    return 0
+
+
+def apply_update_patch(p, cfg, patch, structure):
+    applied = []
+    tasks = {t["id"]: t for t in load_tasks(p)}
+    tpatch = patch.get("task")
+    if isinstance(tpatch, dict) and tpatch.get("id") in tasks:
+        t = tasks[tpatch["id"]]
+        if tpatch.get("status") in TASK_STATUS:
+            t["status"] = tpatch["status"]
+        if isinstance(tpatch.get("progress"), str) and tpatch["progress"].strip():
+            note = tpatch["progress"].strip()
+            notes = t.get("notes") or []
+            if not notes or notes[-1] != note:
+                notes.append(note)
+            t["notes"] = notes[-20:]
+        if isinstance(tpatch.get("subtasks"), list):
+            sts = []
+            for s in tpatch["subtasks"][:30]:
+                if isinstance(s, dict) and s.get("text"):
+                    sts.append({"text": str(s["text"])[:300], "done": bool(s.get("done"))})
+            if sts:
+                t["subtasks"] = sts
+        if isinstance(tpatch.get("blockers"), list):
+            t["blockers"] = [str(b)[:200] for b in tpatch["blockers"]][:10]
+        save_task(p, t)
+        applied.append("task " + t["id"])
+
+    feats = read_json(p.features, {}) or {"schema": SCHEMA, "items": []}
+    n = max([int(re.match(r"F-(\d+)", f.get("id", "F-0")).group(1))
+             for f in feats["items"] if re.match(r"F-(\d+)", f.get("id", "F-0"))] or [0])
+    by_name = {f.get("name", "").lower(): f for f in feats["items"]}
+    for f in patch.get("features") or []:
+        if not isinstance(f, dict):
+            continue
+        name = (f.get("name") or "").strip()[:120]
+        if not name:
+            continue
+        status = f.get("status") if f.get("status") in FEATURE_STATUS else "wip"
+        hit = by_name.get(name.lower())
+        if hit:
+            hit["status"] = status
+            if isinstance(f.get("result"), str) and f["result"].strip():
+                hit["result"] = f["result"].strip()[:400]
+            if isinstance(f.get("entry"), str) and f["entry"].strip():
+                hit["entry"] = f["entry"].strip()
+            hit["confidence"] = "high"
+            applied.append("feature ~" + name)
+        else:
+            n += 1
+            item = {"id": "F-%03d" % n, "name": name, "status": status,
+                    "result": (f.get("result") or "")[:400],
+                    "entry": (f.get("entry") or "")[:200], "since": "",
+                    "source_task": (patch.get("task") or {}).get("id", "") or "",
+                    "confidence": "high"}
+            feats["items"].append(item)
+            by_name[name.lower()] = item
+            applied.append("feature +" + name)
+    write_json(p.features, feats)
+
+    dirs = validate_dirs(patch.get("dirs"), {d["path"] for d in structure.get("dirs") or []})
+    if dirs:
+        roles = read_json(p.roles, {}) or {"schema": SCHEMA, "dirs": {}}
+        for d in dirs:
+            entry = roles["dirs"].setdefault(d["path"], {})
+            for k in ("role", "summary", "core_files"):
+                if k in d:
+                    entry[k] = d[k]
+        write_json(p.roles, roles)
+        applied.append("dirs %d" % len(dirs))
+
+    proj = read_json(p.project, {}) or default_project(p.root)
+    pin = patch.get("project") or {}
+    if isinstance(pin, dict) and isinstance(pin.get("intro"), str) and pin["intro"].strip():
+        proj["intro"] = pin["intro"].strip()[:1000]
+        applied.append("intro")
+    proj["updated_at"] = now_iso()
+    proj["updated_by"] = {"commit": git_out(["rev-parse", "--short", "HEAD"], cwd=p.root),
+                          "model": cfg.model if cfg.usable else ""}
+    write_json(p.project, proj)
+    return applied
+
+
+def cmd_update(args):
+    root, p, cfg = context(args.dir)
+    if not p.exists:
+        print("还没有 .pm 基线，先运行: pm init", file=sys.stderr)
+        return 1
+    roles = read_json(p.roles, {}) or {"schema": SCHEMA, "dirs": {}}
+    res = scan(root, roles, cfg.lang)
+    changed = res["changed"]
+
+    if cfg.usable and changed:
+        try:
+            dirs = describe_dirs(cfg, res["structure"], changed, res["direct"])
+            if dirs:
+                for d in dirs:
+                    entry = roles["dirs"].setdefault(d["path"], {})
+                    for k in ("role", "summary", "core_files"):
+                        if k in d:
+                            entry[k] = d[k]
+                write_json(p.roles, roles)
+                res = scan(root, roles, cfg.lang)
+                changed = res["changed"]
+                print("目录描述已更新: %s" % ", ".join(d["path"] for d in dirs[:8]))
+        except ModelError as e:
+            print("提示: 目录描述跳过（%s）" % e, file=sys.stderr)
+    persist_hashes(p, roles, res["hashes"])
+    write_json(p.structure, res["structure"])
+
+    since = args.since or last_sync_commit(p)
+    commits, stat, diff, untracked = diff_bundle(root, since)
+    nothing = (not since) and diff in ("(no diff)", "") and not untracked and not changed
+    applied = []
+    summary = ""
+    if cfg.usable and not nothing:
+        try:
+            user = fill(prompt_text("update"), {
+                "LANG": cfg.lang_name,
+                "PROJECT": project_brief(p),
+                "STATE": json.dumps(read_json(p.state, {}) or {}, ensure_ascii=False, indent=1),
+                "TASKS": tasks_brief(load_tasks(p)),
+                "SINCE": since or "(whole worktree)",
+                "COMMITS": commits,
+                "STAT": stat,
+                "DIFF": diff + ("\n" + untracked if untracked else ""),
+                "NOTE": args.note or "(none)",
+            })
+            patch = model_call(cfg, "You maintain project state JSON. Output JSON only.", user,
+                               max_tokens=2500)
+            applied = apply_update_patch(p, cfg, patch, res["structure"])
+            summary = (patch.get("log") or "").strip()[:300]
+        except ModelError as e:
+            print("提示: 语义更新跳过（%s），仅做规则层" % e, file=sys.stderr)
+    elif not cfg.usable:
+        print("提示: %s，语义更新跳过，仅做规则层" % (cfg.why_unusable() or "模型未启用"),
+              file=sys.stderr)
+
+    head = git_out(["rev-parse", "--short", "HEAD"], cwd=root)
+    changed_files = [l[3:] for l in git_out(["status", "--porcelain"], cwd=root).splitlines()]
+    append_log(p, {"kind": "update", "commit": head, "since": since or "",
+                   "summary": summary or "rule-level update",
+                   "data": {"applied": applied[:40],
+                            "files": changed_files[:60],
+                            "changed_dirs": changed[:20]}})
+    mark_synced(p)
+    write_state(p)
+    print("已更新: %s" % (", ".join(applied) if applied else "结构哈希与同步点"))
+    if changed:
+        print("结构变化目录: %s" % ", ".join(changed[:8]))
+    return 0
+
+
+def cmd_compress(args):
+    root, p, cfg = context(args.dir)
+    if not p.exists:
+        print("还没有 .pm 基线，先运行: pm init", file=sys.stderr)
+        return 1
+    threshold = args.threshold or cfg.threshold
+    tasks = load_tasks(p)
+    targets = []
+    for t in tasks:
+        desc = t.get("desc") or ""
+        if len(desc) < threshold:
+            continue
+        if t.get("desc_compressed") and not args.force:
+            continue
+        targets.append(t)
+    if not targets:
+        print("无需压缩（阈值 %d 字符）" % threshold)
+        return 0
+    if not cfg.usable:
+        print("提示: %s，压缩跳过；任务描述保留原文" %
+              (cfg.why_unusable() or "模型未启用"), file=sys.stderr)
+        return 0
+    done = []
+    for t in targets:
+        try:
+            user = fill(prompt_text("compress"), {
+                "LANG": cfg.lang_name,
+                "TITLE": t.get("title", ""),
+                "DESC": t.get("desc") or "",
+            })
+            data = model_call(cfg, "You compress task descriptions. Output JSON only.", user,
+                              max_tokens=1200)
+            summary = (data.get("summary") or "").strip()
+            if not summary:
+                raise ModelError("摘要为空")
+        except ModelError as e:
+            print("提示: %s 压缩失败（%s），保留原文" % (t["id"], e), file=sys.stderr)
+            continue
+        original = t.get("desc") or ""
+        ref = append_log(p, {"kind": "archive", "task": t["id"],
+                             "chars": len(original), "text": original,
+                             "summary": "compressed original"})
+        t["desc"] = summary
+        t["summary"] = summary
+        t["desc_compressed"] = True
+        t["desc_archive"] = ref
+        t["desc_original_chars"] = len(original)
+        save_task(p, t)
+        done.append("%s %d→%d 字" % (t["id"], len(original), len(summary)))
+    if done:
+        write_state(p)
+        print("已压缩: " + "；".join(done))
+    else:
+        print("压缩未产生改动")
+    return 0
+
+
+def cmd_repair(args):
+    root, p, cfg = context(args.dir)
+    if not p.exists:
+        print("还没有 .pm 基线，先运行: pm init", file=sys.stderr)
+        return 1
+    roles = read_json(p.roles, {}) or {"schema": SCHEMA, "dirs": {}}
+    res = scan(root, roles, cfg.lang)
+    persist_hashes(p, roles, res["hashes"])
+    write_json(p.structure, res["structure"])
+    st = write_state(p)
+    append_log(p, {"kind": "repair", "summary": "rebuild state.json and structure.json"})
+    print("已重建 structure.json（%d 个目录）与 state.json（进度 %d%%）" %
+          (len(res["structure"]["dirs"]), st["progress"]["percent"]))
+    if res["changed"]:
+        print("提示: %d 个目录缺少职责描述，可运行 pm update 让模型补" % len(res["changed"]))
+    return 0
+
+
+def cmd_doctor(args):
+    root, p, cfg = context(args.dir)
+    problems = []
+    warns = []
+
+    def ok(label, detail=""):
+        print("✓ %s%s" % (label, ("  " + detail) if detail else ""))
+
+    def bad(label, detail=""):
+        print("✗ %s%s" % (label, ("  " + detail) if detail else ""))
+        problems.append(label)
+
+    def warn(label, detail=""):
+        print("! %s%s" % (label, ("  " + detail) if detail else ""))
+        warns.append(label)
+
+    if git(["rev-parse", "--git-dir"], cwd=root).returncode == 0:
+        ok("git 仓库", git_out(["rev-parse", "--abbrev-ref", "HEAD"], cwd=root))
+    else:
+        bad("不在 git 仓库内", root)
+    if p.exists:
+        ok(".pm 基线")
+    else:
+        bad("缺少 .pm", "运行 pm init")
+    for name, path in (("project.json", p.project), ("state.json", p.state),
+                       ("structure.json", p.structure), ("roles.json", p.roles),
+                       ("features.json", p.features), ("milestones.json", p.milestones)):
+        if not os.path.exists(path):
+            bad("缺少 " + name)
+    lag = sync_lag(root)
+    if lag:
+        warn("距上次同步 %d 个提交" % lag, "收尾时 pm update 会补上")
+    else:
+        ok("状态已同步")
+    if cfg.usable:
+        ok("模型配置", "%s (%s)" % (cfg.model, cfg.key_source))
+    else:
+        warn("模型不可用", cfg.why_unusable())
+    gi = {l.strip() for l in read_text(p.gitignore).splitlines()}
+    if ".env" in gi:
+        ok(".env 已被 gitignore 忽略")
+    else:
+        bad(".env 未加入 .gitignore")
+    if git_out(["ls-files", "--error-unmatch", ".env"], cwd=root):
+        bad(".env 已被 git 跟踪", "git rm --cached .env")
+    if git_out(["remote", "get-url", "origin"], cwd=root):
+        ok("远端 origin", git_out(["remote", "get-url", "origin"], cwd=root))
+    else:
+        warn("未配置远端 origin", "git-finish --push 会跳过推送")
+    if os.path.exists(p.readme):
+        n = read_text(p.readme).count(PM_BEGIN)
+        if n == 0:
+            warn("README.md 没有状态区块", "pm init 会补上")
+        elif n > 1:
+            bad("README.md 状态区块重复 %d 次" % n)
+        else:
+            ok("README.md 状态区块")
+    else:
+        warn("没有 README.md")
+    bad_tasks = [t["id"] for t in load_tasks(p) if t.get("status") not in TASK_STATUS]
+    if bad_tasks:
+        bad("任务状态非法", ", ".join(bad_tasks[:5]))
+    print()
+    if problems:
+        print("有 %d 个必须先修的问题" % len(problems))
+        return 1
+    print("检查通过（%d 条提示）" % len(warns))
+    return 0
+
+
+def cmd_version(args):
+    print("pm %s" % VERSION)
+    return 0
+
+
+# --------------------------------------------------------------------------
+# cli
+# --------------------------------------------------------------------------
+
+def build_parser():
+    ap = argparse.ArgumentParser(
+        prog="pm", description="项目状态挂在 git 边界上的项目管理工作流")
+    ap.add_argument("-V", "--version", action="version", version="pm %s" % VERSION)
+    sub = ap.add_subparsers(dest="cmd")
+
+    p = sub.add_parser("init", help="建立 .pm 基线（空目录或存量项目）")
+    p.add_argument("dir", nargs="?")
+    p.add_argument("--purpose")
+    p.add_argument("--audience")
+    p.add_argument("--phase")
+    p.add_argument("--run")
+    p.add_argument("--rescan", action="store_true", help="强制重建 structure.json")
+    p.add_argument("--no-readme", action="store_true")
+    p.set_defaults(func=cmd_init)
+
+    p = sub.add_parser("show", help="输出项目现状")
+    p.add_argument("--brief", action="store_true")
+    p.add_argument("--full", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--dir")
+    p.set_defaults(func=cmd_show)
+
+    p = sub.add_parser("tree", help="渲染分层目录树")
+    p.add_argument("--depth", type=int, default=3)
+    p.add_argument("--path")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--dir")
+    p.set_defaults(func=cmd_tree)
+
+    p = sub.add_parser("task", help="任务操作")
+    p.add_argument("action", choices=["open", "close", "list"])
+    p.add_argument("--title")
+    p.add_argument("--desc")
+    p.add_argument("--branch")
+    p.add_argument("--base")
+    p.add_argument("--priority")
+    p.add_argument("--id")
+    p.add_argument("--status")
+    p.add_argument("--dir")
+    p.set_defaults(func=cmd_task)
+
+    p = sub.add_parser("update", help="根据 git 变更更新状态（收尾时调用）")
+    p.add_argument("--since")
+    p.add_argument("--note")
+    p.add_argument("--no-model", action="store_true")
+    p.add_argument("--dir")
+    p.set_defaults(func=cmd_update)
+
+    p = sub.add_parser("compress", help="压缩超阈值的任务描述")
+    p.add_argument("--threshold", type=int)
+    p.add_argument("--force", action="store_true")
+    p.add_argument("--dir")
+    p.set_defaults(func=cmd_compress)
+
+    p = sub.add_parser("repair", help="重建 state.json / structure.json")
+    p.add_argument("--dir")
+    p.set_defaults(func=cmd_repair)
+
+    p = sub.add_parser("doctor", help="自检")
+    p.add_argument("--dir")
+    p.set_defaults(func=cmd_doctor)
+    return ap
+
+
+def main(argv=None):
+    ap = build_parser()
+    args = ap.parse_args(argv)
+    if not getattr(args, "cmd", None):
+        ap.print_help()
+        return 2
+    try:
+        return args.func(args)
+    except PmError as e:
+        print("错误: %s" % e, file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

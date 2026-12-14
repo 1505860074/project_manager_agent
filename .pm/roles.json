@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "dirs": {
+    ".": {
+      "role": "repository root and project documentation/build orchestration",
+      "summary": "Top-level repository files including README, license, Makefile, and the bin, prompts, and tests directories.",
+      "core_files": [
+        "Makefile"
+      ],
+      "hash": "01bcd84d03a0"
+    },
+    "bin": {
+      "role": "command-line entrypoints",
+      "summary": "Contains the pm CLI plus the git-begin and git-finish git boundary commands.",
+      "core_files": [
+        "pm",
+        "git-begin",
+        "git-finish"
+      ],
+      "hash": "a35123f34c70"
+    },
+    "prompts": {
+      "role": "prompt templates for pm generation steps",
+      "summary": "Markdown prompts for baseline creation, state update, and compression.",
+      "core_files": [
+        "baseline.md",
+        "update.md",
+        "compress.md"
+      ],
+      "hash": "21746b513707"
+    },
+    "tests": {
+      "role": "end-to-end test harness",
+      "summary": "Shell test runner invoked by the Makefile test target.",
+      "core_files": [
+        "run.sh"
+      ],
+      "hash": "22fbf99afd70"
+    }
+  }
+}

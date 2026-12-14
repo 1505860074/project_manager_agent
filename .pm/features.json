@@ -1,0 +1,125 @@
+{
+  "schema": 1,
+  "items": [
+    {
+      "id": "F-001",
+      "name": "Print current project state when work begins",
+      "status": "planned",
+      "result": "",
+      "entry": "git-begin",
+      "since": "",
+      "source_task": "",
+      "confidence": "low"
+    },
+    {
+      "id": "F-002",
+      "name": "Create a git worktree and task for new work",
+      "status": "planned",
+      "result": "",
+      "entry": "git-begin",
+      "since": "",
+      "source_task": "",
+      "confidence": "low"
+    },
+    {
+      "id": "F-003",
+      "name": "Rewrite project state before committing",
+      "status": "planned",
+      "result": "",
+      "entry": "git-finish",
+      "since": "",
+      "source_task": "",
+      "confidence": "low"
+    },
+    {
+      "id": "F-004",
+      "name": "Compress state only when a threshold is exceeded",
+      "status": "planned",
+      "result": "",
+      "entry": "pm compress",
+      "since": "",
+      "source_task": "",
+      "confidence": "low"
+    },
+    {
+      "id": "F-005",
+      "name": "Rebuild state.json from tasks, features, and milestones",
+      "status": "planned",
+      "result": "",
+      "entry": "pm repair",
+      "since": "",
+      "source_task": "",
+      "confidence": "low"
+    },
+    {
+      "id": "F-006",
+      "name": "Describe the directory tree with folder roles and core files",
+      "status": "planned",
+      "result": "",
+      "entry": "pm tree",
+      "since": "",
+      "source_task": "",
+      "confidence": "low"
+    },
+    {
+      "id": "F-007",
+      "name": "Run project diagnostics",
+      "status": "planned",
+      "result": "",
+      "entry": "pm doctor",
+      "since": "",
+      "source_task": "",
+      "confidence": "low"
+    },
+    {
+      "id": "F-008",
+      "name": "Store project state as plain JSON under .pm/",
+      "status": "planned",
+      "result": "",
+      "entry": "pm",
+      "since": "",
+      "source_task": "",
+      "confidence": "low"
+    },
+    {
+      "id": "F-009",
+      "name": "Maintain per-task files and a feature ledger",
+      "status": "planned",
+      "result": "",
+      "entry": "pm",
+      "since": "",
+      "source_task": "",
+      "confidence": "low"
+    },
+    {
+      "id": "F-010",
+      "name": "Journal state updates in an append-only log",
+      "status": "planned",
+      "result": "",
+      "entry": "pm",
+      "since": "",
+      "source_task": "",
+      "confidence": "low"
+    },
+    {
+      "id": "F-011",
+      "name": "Install pm, git-begin, and git-finish as symlinks",
+      "status": "planned",
+      "result": "",
+      "entry": "make install",
+      "since": "",
+      "source_task": "",
+      "confidence": "low"
+    },
+    {
+      "id": "F-012",
+      "name": "Run end-to-end tests",
+      "status": "planned",
+      "result": "",
+      "entry": "make test",
+      "since": "",
+      "source_task": "",
+      "confidence": "low"
+    }
+  ]
+}

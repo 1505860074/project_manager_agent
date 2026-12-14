@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "name": "pm",
+  "intro": "pm is a small command-line tool that keeps project state in `.pm/` as plain JSON, prints it when work starts, and rewrites it when work lands. It is aimed at developers and AI agents who need a current answer to where the project is, what works, and what is next without re-exploring the repository.",
+  "audience": "developers and AI coding agents working in git repositories",
+  "phase": "",
+  "stack": [
+    "Python",
+    "Git",
+    "JSON"
+  ],
+  "entrypoints": [
+    {
+      "name": "pm CLI",
+      "cmd": "pm",
+      "file": "bin/pm"
+    },
+    {
+      "name": "git-begin",
+      "cmd": "git-begin",
+      "file": "bin/git-begin"
+    },
+    {
+      "name": "git-finish",
+      "cmd": "git-finish",
+      "file": "bin/git-finish"
+    }
+  ],
+  "how_to": {
+    "dev": "",
+    "test": "make test",
+    "deploy": "make install"
+  },
+  "updated_at": "2026-12-14T12:01:24+08:00",
+  "updated_by": {
+    "commit": "",
+    "model": "deepseek-v4-flash"
+  }
+}
