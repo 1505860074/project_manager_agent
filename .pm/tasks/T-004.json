@@ -1,0 +1,40 @@
+{
+  "id": "T-004",
+  "title": "fix git status path parsing",
+  "status": "done",
+  "priority": "P1",
+  "branch": "feat/status",
+  "base": "main",
+  "opened": "2026-12-14T12:06:19+08:00",
+  "updated": "2026-12-14T12:07:06+08:00",
+  "desc": "fix git status path parsing",
+  "desc_chars": 27,
+  "summary": "",
+  "subtasks": [
+    {
+      "text": "Add status_entries/status_paths helper that parses raw porcelain output",
+      "done": true
+    },
+    {
+      "text": "Use helper in diff_bundle, cmd_update, and cmd_rollback",
+      "done": true
+    },
+    {
+      "text": "Render '1 line' singular in English tree output",
+      "done": true
+    },
+    {
+      "text": "Add regression test for .pm paths in task files",
+      "done": true
+    }
+  ],
+  "files": [
+    "bin/pm",
+    "tests/run.sh"
+  ],
+  "commits": [],
+  "blockers": [],
+  "notes": [
+    "Reworked `git status --porcelain` parsing to use raw stdout, keeping the first status column intact across diff_bundle, cmd_update, and cmd_rollback, and added a regression test that task files contain no `.pm/` paths."
+  ]
+}

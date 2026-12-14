@@ -13,12 +13,12 @@
     "features_live": 5,
     "features_wip": 2,
     "tasks_open": 0,
-    "tasks_done": 3
+    "tasks_done": 4
   },
   "health": {
     "sync_lag_commits": 0,
-    "last_sync_commit": "81513da",
-    "last_sync_at": "2026-12-14T12:06:03+08:00"
+    "last_sync_commit": "bb98892",
+    "last_sync_at": "2026-12-14T12:07:06+08:00"
   },
-  "updated_at": "2026-12-14T12:06:07+08:00"
+  "updated_at": "2026-12-14T12:07:06+08:00"
 }

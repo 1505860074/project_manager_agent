@@ -118,6 +118,31 @@ def git_out(args, cwd=None, default=""):
     return p.stdout.strip() if p.returncode == 0 else default
 
 
+def status_entries(root, *pathspec):
+    """(code, path) pairs from `git status --porcelain`.
+
+    git_out() strips leading whitespace, which would eat the first column of the
+    first line (" M file" -> "M file") and shift every path by one character.
+    Use the raw stdout here instead.
+    """
+    args = ["status", "--porcelain"]
+    if pathspec:
+        args += ["--", *pathspec]
+    out = []
+    for line in git(args, cwd=root).stdout.splitlines():
+        if len(line) < 4 or not line.strip():
+            continue
+        path = line[3:]
+        if " -> " in path:
+            path = path.split(" -> ", 1)[1]
+        out.append((line[:2], path))
+    return out
+
+
+def status_paths(root, *pathspec):
+    return [path for _, path in status_entries(root, *pathspec)]
+
+
 def rev_ok(root, ref):
     if not ref:
         return False
@@ -494,7 +519,10 @@ def render_tree(structure, depth=3, only=None, lang="zh"):
         if fr:
             line += "  " + fr
         if f.get("lines"):
-            line += T(lang, "  [%d 行]", "  [%d lines]") % f["lines"]
+            if lang == "en":
+                line += "  [1 line]" if f["lines"] == 1 else "  [%d lines]" % f["lines"]
+            else:
+                line += "  [%d 行]" % f["lines"]
         return line
 
     def walk(path, level):
@@ -788,9 +816,9 @@ def diff_bundle(root, since):
         diff = git_out(["diff", "HEAD", "--", *spec], cwd=root)
     if len(diff) > MAX_DIFF:
         diff = diff[:MAX_DIFF] + "\n…(truncated %d chars)" % (len(diff) - MAX_DIFF)
-    changed = git_out(["status", "--porcelain"], cwd=root)
-    untracked = [l[3:] for l in changed.splitlines()
-                 if l.startswith("??") and not l[3:].startswith(".pm/")]
+    changed = status_entries(root)
+    untracked = [p for code, p in changed
+                 if code == "??" and not p.startswith(".pm/")]
     note = ""
     if untracked:
         note = "untracked files: " + ", ".join(untracked[:30])
@@ -1448,7 +1476,7 @@ def cmd_update(args):
 
     since = args.since or last_sync_commit(p)
     commits, stat, diff, untracked = diff_bundle(root, since)
-    changed_files = [l[3:] for l in git_out(["status", "--porcelain"], cwd=root).splitlines()]
+    changed_files = status_paths(root)
     # Record touched files BEFORE the model patch, otherwise the model may close
     # the task and the task no longer counts as "doing".
     touched = sorted({f for f in changed_files
@@ -1485,7 +1513,7 @@ def cmd_update(args):
               file=sys.stderr)
 
     head = git_out(["rev-parse", "--short", "HEAD"], cwd=root)
-    changed_files = [l[3:] for l in git_out(["status", "--porcelain"], cwd=root).splitlines()]
+    changed_files = status_paths(root)
     append_log(p, {"kind": "update", "commit": head, "since": since or "",
                    "summary": summary or "rule-level update",
                    "data": {"applied": applied[:40],
@@ -1615,16 +1643,14 @@ def cmd_rollback(args):
     if git(["rev-parse", "--git-dir"], cwd=root).returncode != 0:
         print("错误: 不在 git 仓库内，无法回滚", file=sys.stderr)
         return 1
-    tracked = [l for l in git_out(["status", "--porcelain", "--", ".pm"],
-                                  cwd=root).splitlines()
-               if l.strip() and not l.startswith("??")]
-    untracked = [l[3:] for l in git_out(["status", "--porcelain", "--", ".pm"],
-                                        cwd=root).splitlines() if l.startswith("??")]
+    entries = status_entries(root, ".pm")
+    tracked = [p for code, p in entries if code != "??"]
+    untracked = [p for code, p in entries if code == "??"]
     if not tracked and not untracked:
         print("没有需要回滚的 .pm 改动")
         return 0
-    for l in tracked[:20]:
-        print("  恢复 " + l[3:])
+    for path in tracked[:20]:
+        print("  恢复 " + path)
     if tracked:
         git(["checkout", "--", ".pm"], cwd=root, check=True)
         print("已把 .pm 恢复成 HEAD 里的版本")

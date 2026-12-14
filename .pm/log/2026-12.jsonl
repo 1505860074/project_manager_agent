@@ -15,3 +15,5 @@
 {"kind": "milestone-doing", "milestone": "M-003", "summary": "GitHub 远端、README 与 demo", "at": "2026-12-14T12:06:07+08:00", "id": "1797221167584"}
 {"kind": "milestone-add", "milestone": "M-004", "summary": "真实项目试点", "at": "2026-12-14T12:06:07+08:00", "id": "1797221167670"}
 {"kind": "milestone-add", "milestone": "M-005", "summary": "v0.1.0 发布", "at": "2026-12-14T12:06:07+08:00", "id": "1797221167763"}
+{"kind": "task-open", "task": "T-004", "summary": "fix git status path parsing", "at": "2026-12-14T12:06:19+08:00", "id": "1797221179544"}
+{"kind": "update", "commit": "bb98892", "since": "main", "summary": "Parsed `git status --porcelain` from raw stdout so leading-space status codes no longer shift paths, applied the helper in diff/update/rollback, and added a regression test.", "data": {"applied": ["task T-004"], "files": [".pm/log/2026-12.jsonl", ".pm/project.json", ".pm/state.json", ".pm/structure.json", "bin/pm", "tests/run.sh", ".pm/tasks/T-004.json"], "changed_dirs": []}, "at": "2026-12-14T12:07:06+08:00", "id": "1797221226178"}
