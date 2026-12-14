@@ -35,5 +35,6 @@
   "updated_by": {
     "commit": "9e78c43",
     "model": "deepseek-v4-flash"
-  }
+  },
+  "lang": "en"
 }
