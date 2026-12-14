@@ -79,7 +79,7 @@
           "path": "bin/pm",
           "role": "",
           "core": true,
-          "lines": 2001
+          "lines": 2009
         }
       ],
       "rest": ""
@@ -121,7 +121,7 @@
           "path": "tests/run.sh",
           "role": "",
           "core": true,
-          "lines": 244
+          "lines": 251
         }
       ],
       "rest": ""

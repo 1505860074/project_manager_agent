@@ -216,6 +216,13 @@ if command -v codegraph >/dev/null 2>&1; then
     bad "pm init builds the codegraph index"
   fi
   if [ -f .codegraph/.gitignore ]; then ok "index keeps its own gitignore"; else bad "index keeps its own gitignore"; fi
+  # a repo with no indexable code must warn instead of claiming a usable index
+  KG2="$PARENT/kg-empty"
+  rm -rf "$KG2" && mkdir -p "$KG2" && cd "$KG2"
+  git init -q -b main . && git config user.email t@e.com && git config user.name t
+  printf '# notes\n' > notes.md && git add -A && git commit -qm "init"
+  out=$(env -u PM_SKIP_INDEX pm init . 2>&1)
+  has "empty index is reported, not hidden" "$out" "没有可识别的代码文件"
   cd "$WORK" || exit 1
 else
   ok "codegraph not installed, index build skipped"

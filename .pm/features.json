@@ -270,6 +270,16 @@
       "since": "",
       "source_task": "T-010",
       "confidence": "high"
+    },
+    {
+      "id": "F-028",
+      "name": "Empty code index warning",
+      "status": "live",
+      "result": "pm prints a hint or warning when the index has 0 files instead of claiming a usable index, and pm doctor flags it.",
+      "entry": "bin/pm",
+      "since": "",
+      "source_task": "T-011",
+      "confidence": "high"
     }
   ]
 }

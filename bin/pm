@@ -1009,8 +1009,11 @@ def ensure_codegraph(root, enabled=True):
         return "missing"
     st = codegraph_status(root)
     if st and st.get("initialized"):
-        print("代码索引已就绪：%d 文件 / %d 节点" %
-              (st.get("fileCount") or 0, st.get("nodeCount") or 0))
+        n = st.get("fileCount") or 0
+        if n:
+            print("代码索引已就绪：%d 文件 / %d 节点" % (n, st.get("nodeCount") or 0))
+        else:
+            print("提示: 索引里没有可识别的代码文件（例如脚本没有扩展名），代码查询请用 Read/Grep")
         return "ready"
     print("正在建立代码索引（codegraph init -y）…")
     try:
@@ -1025,8 +1028,11 @@ def ensure_codegraph(root, enabled=True):
         return "failed"
     st = codegraph_status(root)
     if st and st.get("initialized"):
-        print("代码索引已建立：%d 文件 / %d 节点" %
-              (st.get("fileCount") or 0, st.get("nodeCount") or 0))
+        n = st.get("fileCount") or 0
+        if n:
+            print("代码索引已建立：%d 文件 / %d 节点" % (n, st.get("nodeCount") or 0))
+        else:
+            print("警告: 索引建好了但没有可识别的代码文件（脚本可能没有扩展名）", file=sys.stderr)
         return "built"
     print("警告: codegraph init 结束但索引仍未就绪", file=sys.stderr)
     return "failed"
@@ -1880,6 +1886,8 @@ def cmd_doctor(args):
         warn("没有可用的 codegraph", "装好后 codegraph init -y")
     elif not cg.get("initialized"):
         warn("代码索引未建立", "pm init 或 codegraph init -y")
+    elif not (cg.get("fileCount") or 0):
+        warn("代码索引里没有可识别的代码文件", "脚本没有扩展名时直接用 Read/Grep")
     else:
         ok("代码索引", "%d 文件 / %d 节点" %
            (cg.get("fileCount") or 0, cg.get("nodeCount") or 0))
