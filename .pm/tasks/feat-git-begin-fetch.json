@@ -1,0 +1,44 @@
+{
+  "title": "git-begin 开工前自动 git fetch 并同步基准到上游最新",
+  "status": "done",
+  "priority": "P1",
+  "branch": "feat/git-begin-fetch",
+  "base": "main",
+  "opened": "2026-12-30T10:10:19+08:00",
+  "updated": "2026-12-30T10:11:33+08:00",
+  "desc": "git-begin 开工前自动 git fetch 并同步基准到上游最新",
+  "desc_chars": 36,
+  "summary": "",
+  "subtasks": [
+    {
+      "text": "解析基准对应远端并在建分支/工作树前执行 git fetch --prune，失败仅告警",
+      "done": true
+    },
+    {
+      "text": "本地基准分支配置了上游且落后时快进它，无法快进（如有未提交改动）则以上游最新提交为起点",
+      "done": true
+    },
+    {
+      "text": "新增 --no-fetch 跳过自动 fetch",
+      "done": true
+    },
+    {
+      "text": "tests/run.sh 增加 fetch 同步与 --no-fetch 的用例",
+      "done": true
+    },
+    {
+      "text": "README 更新 git-begin 用法说明",
+      "done": true
+    }
+  ],
+  "files": [
+    "README.md",
+    "bin/git-begin",
+    "tests/run.sh"
+  ],
+  "commits": [],
+  "blockers": [],
+  "notes": [
+    "git-begin 现在开工前对基准所在远端执行 git fetch --prune，本地基准落后时快进或直接以上游最新提交为起点，并新增 --no-fetch 跳过拉取；tests/run.sh 覆盖了拉取、同步与 --no-fetch 场景。"
+  ]
+}

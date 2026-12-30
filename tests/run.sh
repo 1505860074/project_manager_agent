@@ -220,6 +220,39 @@ git reset -q --hard HEAD~1
 cd "$WORK" || exit 1
 
 # --------------------------------------------------------------------------
+section "git-begin fetches latest before branching"
+FG="$PARENT/fb-remote"; FO="$PARENT/fb-remote-origin.git"; FG2="$PARENT/fb-remote-other"
+rm -rf "$FG" "$FO" "$FG2" "${PARENT}/fb-remote-wt"
+mkdir -p "$FG" && cd "$FG"
+git init -q -b main . && git config user.email t@e.com && git config user.name t
+git init -q --bare -b main "$FO"
+git remote add origin "$FO"
+printf 'V = 1\n' > app.py
+git add -A && git commit -qm "init"
+git push -q -u origin main
+git clone -q "$FO" "$FG2"
+cd "$FG2" && git config user.email t@e.com && git config user.name t
+printf 'V = 2\n' > app.py
+git add -A && git commit -qm "upstream advance"
+git push -q origin main:main
+UPSTREAM_SHA=$(git rev-parse HEAD)
+cd "$FG"
+out=$(git-begin "fetch latest first" --branch feat/fetched 2>&1)
+FWT=$(printf '%s\n' "$out" | sed -n 's/^工作目录: //p')
+has "begin fetches remote" "$out" "已拉取远端最新引用: origin"
+has "begin syncs base to upstream" "$out" "已同步基准: main → origin/main"
+eq "local base fast-forwarded" "$(git rev-parse HEAD)" "$UPSTREAM_SHA"
+eq "new worktree starts at upstream latest" "$(git -C "$FWT" rev-parse HEAD)" "$UPSTREAM_SHA"
+has "new worktree has upstream file" "$(cat "$FWT/app.py" 2>/dev/null)" "V = 2"
+cd "$FG2" && printf 'V = 3\n' > app.py && git add -A && git commit -qm "third" && git push -q origin main
+cd "$FG"
+out=$(git-begin "no fetch" --branch feat/nofetch --no-fetch 2>&1)
+NFWT=$(printf '%s\n' "$out" | sed -n 's/^工作目录: //p')
+has "--no-fetch skips fetch" "$out" "已跳过 git fetch"
+eq "no-fetch worktree stays at stale ref" "$(git -C "$NFWT" rev-parse HEAD)" "$UPSTREAM_SHA"
+cd "$WORK" || exit 1
+
+# --------------------------------------------------------------------------
 section "compress without a model degrades"
 long=$(python3 -c 'print("x" * 2500)')
 pm task open --title "long task" --desc "$long" --branch feat/long >/dev/null 2>&1

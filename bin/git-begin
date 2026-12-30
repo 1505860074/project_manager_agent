@@ -10,15 +10,20 @@
 #       只建/切分支，不建工作树（就在当前检出改）
 #   git-begin "为什么改" --branch feat/x --base develop
 #       指定基准，不跟随当前分支（可传本地分支、origin/x、tag 或提交号）
+#   git-begin "为什么改" --branch feat/x --no-fetch
+#       跳过开工前的自动 git fetch（离线时用）
 #
 # 基准规则: 默认就是「你当前所在的分支」——在哪条分支上开工，就从哪条分支拉。
 #   建分支时把基准记进 branch.<分支名>.gitbase，git-finish 收尾时自动合回这条分支。
+# 开工前会先对基准所在远端执行 git fetch --prune；默认基准是本地分支且配置了上游时，
+#   会尝试把本地基准快进到上游最新（工作树有未提交改动则不改它，直接基于上游最新提交开工）。
+#   fetch 失败只告警不阻塞开工；--no-fetch 可跳过。
 # --branch 必填；分支已存在且没被任何工作树检出时复用。
 # 只建分支和工作树（外加一条 branch 配置），不改提交历史。
 # 退出码: 0 成功；1 不在 git 仓库 / 目标目录已存在 / 分支已被别的树检出；2 参数错。
 set -euo pipefail
 
-REASON=""; BRANCH=""; WORKTREE=""; BASE=""; INPLACE=0; BASE_GIVEN=0
+REASON=""; BRANCH=""; WORKTREE=""; BASE=""; INPLACE=0; BASE_GIVEN=0; NO_FETCH=0
 need_val() { [ -n "${2:-}" ] || { echo "错误: $1 需要一个值" >&2; exit 2; }; }
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -26,6 +31,7 @@ while [ $# -gt 0 ]; do
     --worktree) need_val "$1" "${2:-}"; WORKTREE="$2"; shift 2 ;;
     --base)     need_val "$1" "${2:-}"; BASE="$2"; BASE_GIVEN=1; shift 2 ;;
     --inplace)  INPLACE=1; shift ;;
+    --no-fetch) NO_FETCH=1; shift ;;
     -h|--help)  awk 'NR>1 && /^#/ { sub(/^# ?/,""); print; next } NR>1 { exit }' "$0"; exit 0 ;;
     -*)         echo "未知参数: $1" >&2; exit 2 ;;
     *)          if [ -z "$REASON" ]; then REASON="$1"; else echo "多余参数: $1" >&2; exit 2; fi; shift ;;
@@ -59,9 +65,81 @@ fi
 
 git rev-parse --verify -q "HEAD^{commit}" >/dev/null 2>&1 \
   || { echo "错误: 仓库还没有任何提交，先提交一次再开工" >&2; exit 1; }
+
+# 找出基准对应的远端：先看基准本身是不是 <remote>/<branch>，再看分支上游配置，最后退回 origin/唯一远端
+remote_for_base() {
+  local base="$1" r remote=""
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    case "$base" in "$r"/*) printf '%s\n' "$r"; return 0 ;; esac
+  done < <(git remote | awk '{ print length($0) "\t" $0 }' | sort -rn | cut -f2-)
+  remote=$(git config --get "branch.$base.remote" 2>/dev/null || true)
+  if [ -n "$remote" ] && [ "$remote" != "." ]; then printf '%s\n' "$remote"; return 0; fi
+  if git remote | grep -qx origin; then printf '%s\n' origin; return 0; fi
+  git remote | head -n 1
+}
+
+# 抓最新远端引用：失败不阻塞开工，但必须明确告警
+fetch_latest() {
+  if [ "$NO_FETCH" = "1" ]; then
+    echo "已跳过 git fetch（--no-fetch）"
+    return 0
+  fi
+  local remote err
+  remote=$(remote_for_base "$BASE")
+  if [ -z "$remote" ]; then
+    echo "提示: 仓库没有配置远端，跳过 git fetch（按本地提交开工）"
+    return 0
+  fi
+  echo "拉取最新提交: git fetch --prune $remote"
+  if err=$(GIT_TERMINAL_PROMPT=0 git fetch --prune "$remote" 2>&1); then
+    echo "已拉取远端最新引用: $remote"
+  else
+    echo "警告: git fetch --prune $remote 失败，按本地现有引用开工（可能不是最新）" >&2
+    printf '%s\n' "$err" | tail -n 3 | sed 's/^/  /' >&2
+  fi
+}
+
+fetch_latest
 git rev-parse --verify -q "$BASE^{commit}" >/dev/null 2>&1 \
   || { echo "错误: 基准不存在或不是提交: $BASE" >&2; exit 2; }
 BASE_REF="$BASE"
+START_REF="$BASE_REF"
+
+# 本地基准分支若配置了上游且落后，先把起点对准上游最新；能快进就顺手快进本地基准
+sync_base_to_upstream() {
+  local base="$1" local_sha up_sha upstream wt advanced=0
+  git show-ref --verify -q "refs/heads/$base" || return 0
+  upstream=$(git rev-parse --abbrev-ref --symbolic-full-name "$base@{upstream}" 2>/dev/null || true)
+  [ -n "$upstream" ] || return 0
+  git rev-parse --verify -q "refs/remotes/$upstream^{commit}" >/dev/null 2>&1 || return 0
+  local_sha=$(git rev-parse "refs/heads/$base")
+  up_sha=$(git rev-parse "refs/remotes/$upstream")
+  [ "$local_sha" != "$up_sha" ] || return 0
+  if git merge-base --is-ancestor "$local_sha" "$up_sha" 2>/dev/null; then
+    wt=$(wt_of_branch "$base")
+    if [ -n "$wt" ]; then
+      if [ -z "$(git -C "$wt" status --porcelain)" ]; then
+        if git -C "$wt" merge --ff-only "$upstream" >/dev/null 2>&1; then advanced=1; fi
+      else
+        echo "提示: 本地基准 $base 落后 $upstream，但 $wt 有未提交改动，未改动它"
+      fi
+    else
+      if git update-ref "refs/heads/$base" "$up_sha" "$local_sha" 2>/dev/null; then advanced=1; fi
+    fi
+    if [ "$advanced" = "1" ]; then
+      echo "已同步基准: $base → $upstream（$(git rev-parse --short "$up_sha")）"
+    else
+      START_REF="$upstream"
+      echo "提示: 本次直接基于 $upstream 最新提交开工（本地 $base 仍落后）"
+    fi
+  elif git merge-base --is-ancestor "$up_sha" "$local_sha" 2>/dev/null; then
+    echo "提示: 本地基准 $base 领先 $upstream，按本地 $base 开工（含未推送提交）"
+  else
+    echo "警告: 本地基准 $base 与 $upstream 已分叉，按本地 $base 开工" >&2
+  fi
+}
+sync_base_to_upstream "$BASE"
 
 # 建立基准归属：记进 branch.<分支>.gitbase，git-finish 收尾时据此合回（git branch -d/-m 会自动跟随）
 record_base() {
@@ -98,6 +176,9 @@ if [ "$BASE_GIVEN" = "1" ]; then
 else
   echo "仓库: $PRIMARY   基准: $BASE_REF（当前所在分支）"
 fi
+if [ "$START_REF" != "$BASE_REF" ]; then
+  echo "实际起点: $START_REF（上游最新）"
+fi
 
 if [ "$INPLACE" = "1" ]; then
   HOLDER=$(wt_of_branch "$BRANCH")
@@ -111,8 +192,8 @@ if [ "$INPLACE" = "1" ]; then
     echo "已切到已有分支: $BRANCH（未建工作树）"
     existing_base_note "$BRANCH"
   else
-    git -C "$REPO_ROOT" switch -c "$BRANCH" "$BASE_REF" >/dev/null
-    echo "已新建并切到: $BRANCH（未建工作树，基于 $BASE_REF）"
+    git -C "$REPO_ROOT" switch -c "$BRANCH" "$START_REF" >/dev/null
+    echo "已新建并切到: $BRANCH（未建工作树，基于 $START_REF）"
     record_base "$BRANCH" "$BASE_REF"
   fi
   TARGET="$REPO_ROOT"
@@ -143,8 +224,8 @@ else
     echo "已建工作树: $WORKTREE  (复用已有分支 $BRANCH)"
     existing_base_note "$BRANCH"
   else
-    git worktree add -b "$BRANCH" "$WORKTREE" "$BASE_REF" >/dev/null
-    echo "已建工作树: $WORKTREE  (新分支 $BRANCH, 基于 $BASE_REF)"
+    git worktree add -b "$BRANCH" "$WORKTREE" "$START_REF" >/dev/null
+    echo "已建工作树: $WORKTREE  (新分支 $BRANCH, 基于 $START_REF)"
     record_base "$BRANCH" "$BASE_REF"
   fi
   TARGET="$WORKTREE"

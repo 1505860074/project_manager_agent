@@ -52,7 +52,7 @@
           "path": "README.md",
           "role": "",
           "core": false,
-          "lines": 274
+          "lines": 276
         }
       ],
       "rest": ""
@@ -67,13 +67,13 @@
           "path": "bin/git-begin",
           "role": "",
           "core": true,
-          "lines": 168
+          "lines": 249
         },
         {
           "path": "bin/git-finish",
           "role": "",
           "core": true,
-          "lines": 421
+          "lines": 441
         },
         {
           "path": "bin/pm",
@@ -121,7 +121,7 @@
           "path": "tests/run.sh",
           "role": "",
           "core": true,
-          "lines": 313
+          "lines": 346
         }
       ],
       "rest": ""

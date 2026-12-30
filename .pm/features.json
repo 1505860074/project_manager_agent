@@ -1,4 +1,14 @@
 {
   "schema": 1,
-  "items": []
+  "items": [
+    {
+      "name": "git-begin 开工前自动 fetch 与基准同步",
+      "status": "live",
+      "result": "开工前拉取基准远端最新引用，本地基准能快进则快进、否则基于上游最新提交建新分支/工作树，--no-fetch 可跳过，fetch 失败只告警不阻塞。",
+      "entry": "bin/git-begin",
+      "since": "",
+      "source_task": "feat/git-begin-fetch",
+      "confidence": "high"
+    }
+  ]
 }

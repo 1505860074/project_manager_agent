@@ -140,7 +140,9 @@ pm tree                 # where everything lives
 
 ```bash
 git-begin "add retry metrics" --branch feat/metrics
-#   → worktree created, task opened for feat/metrics, project_state printed
+#   → git fetch latest, base synced to upstream, worktree created,
+#     task opened for feat/metrics, project_state printed
+#     (fetch failure only warns, never blocks; add --no-fetch to skip)
 
 # …work…
 
